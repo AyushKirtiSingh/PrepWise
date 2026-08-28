@@ -11,6 +11,9 @@ import Roadmap from "./pages/Roadmap";
 import Practice from "./pages/Practice";
 import MockTest from "./pages/MockTest";
 import Consistency from "./pages/Consistency";
+import Leaderboard from "./pages/Leaderboard";
+import Profile from "./pages/Profile";
+import Discussion from "./pages/Discussion";
 import NotFound from "./pages/NotFound";
 
 const AppLayout = ({ children }) => (
@@ -43,6 +46,9 @@ function App() {
           <Route path="/practice" element={<PrivatePage><Practice /></PrivatePage>} />
           <Route path="/mocktest" element={<PrivatePage><MockTest /></PrivatePage>} />
           <Route path="/consistency" element={<PrivatePage><Consistency /></PrivatePage>} />
+          <Route path="/leaderboard" element={<PrivatePage><Leaderboard /></PrivatePage>} />
+          <Route path="/profile" element={<PrivatePage><Profile /></PrivatePage>} />
+          <Route path="/discuss" element={<PrivatePage><Discussion /></PrivatePage>} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>

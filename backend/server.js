@@ -6,18 +6,9 @@ const dotenv = require("dotenv");
 dotenv.config();
 
 const app = express();
-
-// middlewares
-const corsOptions = {
-  origin: process.env.FRONTEND_URL || "http://localhost:3000",
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
-  credentials: true,
-};
-app.use(cors(corsOptions));
+app.use(cors());
 app.use(express.json());
 
-// routes
 const authRoutes = require("./routes/authRoutes");
 const eligibilityRoutes = require("./routes/eligibilityRoutes");
 const skillGapRoutes = require("./routes/skillGapRoutes");
@@ -26,6 +17,10 @@ const practiceRoutes = require("./routes/practiceRoutes");
 const mockTestRoutes = require("./routes/mockTestRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
 const consistencyRoutes = require("./routes/consistencyRoutes");
+const leaderboardRoutes = require("./routes/leaderboardRoutes");
+const xpRoutes = require("./routes/xpRoutes");
+const leetcodeRoutes = require("./routes/leetcodeRoutes");
+const discussionRoutes = require("./routes/discussionRoutes");
 
 app.use("/api/auth", authRoutes);
 app.use("/api/eligibility", eligibilityRoutes);
@@ -35,22 +30,21 @@ app.use("/api/practice", practiceRoutes);
 app.use("/api/mocktest", mockTestRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/consistency", consistencyRoutes);
+app.use("/api/leaderboard", leaderboardRoutes);
+app.use("/api/xp", xpRoutes);
+app.use("/api/leetcode", leetcodeRoutes);
+app.use("/api/discussion", discussionRoutes);
 
-// test route
 app.get("/", (req, res) => {
   res.json({ message: "PrepWise backend is running" });
 });
 
-// database connection
 mongoose
   .connect(process.env.MONGO_URI)
   .then(() => {
     console.log("MongoDB connected successfully");
-
-    // start cron jobs after DB connects
     const startCronJobs = require("./config/cronJobs");
     startCronJobs();
-
     app.listen(process.env.PORT, () => {
       console.log(`Server running on port ${process.env.PORT}`);
     });
