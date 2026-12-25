@@ -1,33 +1,71 @@
 const mongoose = require("mongoose");
 
+const activityEventSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      enum: ["question", "mock_test"],
+      required: true,
+    },
+    description: {
+      type: String,
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ["correct", "wrong", "completed"],
+      default: "completed",
+    },
+    topic: {
+      type: String,
+    },
+    sourceId: {
+      type: String, // links to PracticeRecord._id or TestResult.testId to prevent duplicates
+    },
+    timestamp: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: true }
+);
+
 const activityLogSchema = new mongoose.Schema(
   {
     userId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
+      type: String,
       required: true,
     },
 
     date: {
       type: String,
       required: true,
-      // stored as "YYYY-MM-DD" string e.g. "2025-04-10"
-      // string format makes daily lookup simple and consistent
+      // stored as "YYYY-MM-DD" string (UTC) for consistent daily lookup
     },
 
     isActive: {
       type: Boolean,
-      default: false,        // did the user do anything today?
+      default: false,        // true only when user completed a study action (question / mock test)
+    },
+
+    count: {
+      type: Number,
+      default: 0,            // total completed study actions on this date
     },
 
     activitiesDone: {
-      type: [String],        // e.g. ["solved 3 questions", "took mock test"]
+      type: [String],        // legacy summary list kept for backward compatibility
+      default: [],
+    },
+
+    events: {
+      type: [activityEventSchema],
       default: [],
     },
 
     currentStreak: {
       type: Number,
-      default: 0,            // consecutive active days right now
+      default: 0,            // consecutive active days at the time of logging
     },
 
     longestStreak: {
@@ -49,11 +87,10 @@ const activityLogSchema = new mongoose.Schema(
   }
 );
 
-// INDEX — consistency tracker fetches logs by userId every day
+// INDEX — consistency tracker fetches all logs by userId
 activityLogSchema.index({ userId: 1 });
 
-// INDEX — daily cron job queries by userId + specific date
-// compound index: find({ userId: X, date: "2025-04-10" })
+// INDEX — daily upsert/lookup by userId + date
 activityLogSchema.index({ userId: 1, date: 1 });
 
 module.exports = mongoose.model("ActivityLog", activityLogSchema);
