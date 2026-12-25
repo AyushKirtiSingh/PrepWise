@@ -1,5 +1,8 @@
 const { supabase, supabaseAdmin } = require("../config/supabase");
 
+const getFrontendUrl = () =>
+  (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/+$/, "");
+
 // ─── REGISTER ─────────────────────────────────────────
 exports.register = async (req, res) => {
   try {
@@ -10,7 +13,7 @@ exports.register = async (req, res) => {
       email,
       password,
       options: {
-        emailRedirectTo: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
+        emailRedirectTo: `${getFrontendUrl()}/login`,
       },
     });
 
@@ -109,7 +112,7 @@ exports.resendVerification = async (req, res) => {
       type: "signup",
       email,
       options: {
-        emailRedirectTo: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
+        emailRedirectTo: `${getFrontendUrl()}/login`,
       },
     });
 
