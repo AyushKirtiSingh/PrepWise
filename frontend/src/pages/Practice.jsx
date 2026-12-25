@@ -1,278 +1,1183 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import api from "../utils/api";
 
-const TOPICS = ["all", "DSA", "DBMS", "OS", "System Design"];
-const DIFFS = ["all", "easy", "medium", "hard"];
+const TYPE_META = {
+  MCQ: { label: "MCQ", cls: "badge-neutral" },
+  written: { label: "Written", cls: "badge-neutral" },
+  coding: { label: "Coding", cls: "badge-accent" },
+};
 
-const NC = ({ children, accent = "#00ffc8", style = {} }) => (
-  <div className="neon-card" style={{ "--accent": accent, padding: 24, ...style }}>{children}</div>
-);
+const DIFF_META = {
+  easy: { label: "Easy", cls: "badge-accent" },
+  medium: { label: "Medium", cls: "badge-warning" },
+  hard: { label: "Hard", cls: "badge-danger" },
+};
+
+const LANG_OPTIONS = [
+  { id: "javascript", label: "JavaScript" },
+  { id: "python", label: "Python 3" },
+  { id: "cpp", label: "C++17" },
+];
+
+const getVerdictColor = (verdict) => {
+  if (verdict === "Accepted") return "var(--accent-text)";
+  if (verdict === "Wrong Answer" || verdict === "Runtime Error") return "var(--danger)";
+  return "var(--warning)";
+};
+
+const PAGE_SIZE = 20;
 
 const Practice = () => {
-  const [mode, setMode] = useState("stats");
-  const [questions, setQuestions] = useState([]);
-  const [current, setCurrent] = useState(0);
-  const [selected, setSelected] = useState(null);
-  const [result, setResult] = useState(null);
-  const [score, setScore] = useState({ correct: 0, wrong: 0 });
-  const [topic, setTopic] = useState("all");
-  const [diff, setDiff] = useState("all");
+  const [searchParams] = useSearchParams();
+  const [mode, setMode] = useState("browse"); // "browse" | "solve" | "all_done"
+  const [curriculum, setCurriculum] = useState(null);
   const [records, setRecords] = useState(null);
   const [topicAnalysis, setTopicAnalysis] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+
+  const [sectionFilter, setSectionFilter] = useState(searchParams.get("topic") || "all");
+  const [typeFilter, setTypeFilter] = useState(searchParams.get("type") || "all");
+  const [difficultyFilter, setDifficultyFilter] = useState(searchParams.get("difficulty") || "all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [visibleCounts, setVisibleCounts] = useState({});
+
+  const [activeQuestion, setActiveQuestion] = useState(null);
+  const [nextUnsolvedId, setNextUnsolvedId] = useState(null);
+  const [questionLoading, setQuestionLoading] = useState(false);
+  const [sessionQueue, setSessionQueue] = useState([]);
   const [startTime, setStartTime] = useState(null);
+  const [notice, setNotice] = useState("");
 
-  const fetchStats = async () => {
+  const [selectedOption, setSelectedOption] = useState(null);
+  const [writtenText, setWrittenText] = useState("");
+
+  const [language, setLanguage] = useState("javascript");
+  const [codeDrafts, setCodeDrafts] = useState({});
+  const [runResult, setRunResult] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [activeTestTab, setActiveTestTab] = useState(0);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitResult, setSubmitResult] = useState(null);
+  const [submitError, setSubmitError] = useState("");
+  const overviewReqRef = useRef(0);
+
+  const fetchOverview = useCallback(async () => {
+    const reqId = ++overviewReqRef.current;
     try {
-      const [r, t] = await Promise.all([api.get("/practice"), api.get("/practice/topics")]);
-      setRecords(r.data); setTopicAnalysis(t.data.topicAnalysis || []);
-    } catch (e) { console.log(e); }
-    setLoading(false);
+      const noCache = { headers: { "Cache-Control": "no-cache" } };
+      const [curRes, recRes, topRes] = await Promise.all([
+        api.get("/practice/curriculum", noCache),
+        api.get("/practice", noCache),
+        api.get("/practice/topics", noCache),
+      ]);
+      if (reqId !== overviewReqRef.current) return;
+      setCurriculum(curRes.data);
+      setRecords(recRes.data);
+      setTopicAnalysis(topRes.data.topicAnalysis || []);
+      setNextUnsolvedId(curRes.data.nextUnsolvedId || null);
+    } catch (e) {
+      console.log(e);
+    }
+    if (reqId === overviewReqRef.current) {
+      setLoading(false);
+    }
+  }, []);
+
+  const applySubmitProgress = useCallback((data, questionId) => {
+    if (!data) return;
+    if (data.nextUnsolvedId !== undefined) {
+      setNextUnsolvedId(data.nextUnsolvedId || null);
+    }
+
+    const solvedNow = Boolean(data.solved);
+    const nextStatus = data.questionStatus?.status || data.status || (solvedNow ? "solved" : "attempted");
+    const nextVerdict = data.questionStatus?.lastVerdict || data.verdict || null;
+
+    setActiveQuestion((prev) => {
+      if (!prev || prev.id !== questionId) return prev;
+      return {
+        ...prev,
+        solved: solvedNow,
+        status: nextStatus,
+        attempts: data.questionStatus?.attempts ?? (prev.attempts || 0) + 1,
+        lastVerdict: nextVerdict,
+      };
+    });
+
+    if (solvedNow) {
+      setSessionQueue((prev) => prev.filter((id) => id !== questionId));
+    }
+
+    if (data.summary) {
+      setCurriculum((prev) => {
+        if (!prev) return prev;
+        const updatedSections = (prev.sections || []).map((sec) => {
+          const hasQuestion = sec.questions?.some((q) => q.id === questionId);
+          if (!hasQuestion) return sec;
+          const nextQuestions = sec.questions.map((q) =>
+            q.id === questionId
+              ? {
+                  ...q,
+                  solved: solvedNow,
+                  status: nextStatus,
+                  attempts: data.questionStatus?.attempts ?? (q.attempts || 0) + 1,
+                  lastVerdict: nextVerdict,
+                }
+              : q
+          );
+          const secSolved =
+            data.sectionProgress?.id === sec.id
+              ? data.sectionProgress.solved
+              : nextQuestions.filter((q) => q.solved).length;
+          const secTotal = sec.total ?? nextQuestions.length;
+          return {
+            ...sec,
+            solved: secSolved,
+            remaining: secTotal - secSolved,
+            completed: secTotal > 0 && secSolved === secTotal,
+            questions: nextQuestions,
+          };
+        });
+        return {
+          ...prev,
+          summary: { ...prev.summary, ...data.summary },
+          nextUnsolvedId: data.nextUnsolvedId ?? prev.nextUnsolvedId,
+          sections: updatedSections,
+        };
+      });
+    }
+
+    if (data.practiceStats) {
+      setRecords((prev) => ({
+        ...(prev || {}),
+        ...data.practiceStats,
+        records: prev?.records || [],
+      }));
+    }
+
+    if (Array.isArray(data.topicAnalysis)) {
+      setTopicAnalysis(data.topicAnalysis);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchOverview();
+  }, [fetchOverview]);
+
+  const resetSolverState = (q) => {
+    setSelectedOption(null);
+    setWrittenText("");
+    setRunResult(null);
+    setSubmitResult(null);
+    setSubmitError("");
+    setActiveTestTab(0);
+    setStartTime(Date.now());
+    if (q?.type === "coding") {
+      const defaultLang = q.lastLanguage && q.starterCode?.[q.lastLanguage] ? q.lastLanguage : "javascript";
+      setLanguage(defaultLang);
+      const initialDrafts = { ...(q.starterCode || {}) };
+      if (q.lastCode && q.lastLanguage && initialDrafts[q.lastLanguage] !== undefined) {
+        initialDrafts[q.lastLanguage] = q.lastCode;
+      }
+      setCodeDrafts(initialDrafts);
+    }
   };
 
-  useEffect(() => { fetchStats(); }, []);
-
-  const start = async () => {
-    setLoading(true);
+  const openQuestion = async (questionId, keepQueue = true) => {
+    if (!questionId) return;
+    setQuestionLoading(true);
+    setNotice("");
     try {
-      const r = await api.get(`/practice/questions?topic=${topic}&difficulty=${diff}`);
-      setQuestions(r.data.questions); setCurrent(0); setSelected(null); setResult(null);
-      setScore({ correct: 0, wrong: 0 }); setStartTime(Date.now()); setMode("quiz");
-    } catch (e) { console.log(e); }
-    setLoading(false);
+      const res = await api.get(`/practice/question/${questionId}`);
+      const q = res.data.question;
+      setActiveQuestion(q);
+      setNextUnsolvedId(res.data.nextUnsolvedId || null);
+      if (!keepQueue) setSessionQueue([]);
+      resetSolverState(q);
+      setMode("solve");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      console.log(e);
+      setNotice("Could not load question. Please try again.");
+    }
+    setQuestionLoading(false);
   };
 
-  const answer = async (idx) => {
-    if (selected !== null) return;
-    setSelected(idx); setSubmitting(true);
-    const time = Math.round((Date.now() - startTime) / 1000);
+  const startPracticeUnsolved = async (opts = {}) => {
+    const topic = opts.topic ?? sectionFilter;
+    const type = opts.type ?? typeFilter;
+    const difficulty = opts.difficulty ?? difficultyFilter;
+    const includeSolved = Boolean(opts.includeSolved);
+
+    setQuestionLoading(true);
+    setNotice("");
     try {
-      const r = await api.post("/practice/submit", { questionId: questions[current].id, userAnswerIndex: idx, topic: questions[current].topic, type: questions[current].type, difficulty: questions[current].difficulty, timeTaken: time });
-      setResult(r.data);
-      if (r.data.isCorrect) setScore(s => ({ ...s, correct: s.correct + 1 }));
-      else setScore(s => ({ ...s, wrong: s.wrong + 1 }));
-    } catch (e) { console.log(e); }
+      const params = new URLSearchParams();
+      if (topic && topic !== "all") params.set("topic", topic);
+      if (type && type !== "all") params.set("type", type);
+      if (difficulty && difficulty !== "all") params.set("difficulty", difficulty);
+      if (includeSolved) params.set("includeSolved", "true");
+
+      const res = await api.get(`/practice/questions?${params.toString()}`);
+      const list = res.data.questions || [];
+
+      if (res.data.allSolved && !includeSolved) {
+        setNextUnsolvedId(res.data.nextUnsolvedId || null);
+        setActiveQuestion(null);
+        setSessionQueue([]);
+        setMode("all_done");
+        setQuestionLoading(false);
+        return;
+      }
+
+      if (list.length === 0) {
+        setNotice("No questions match the selected filters.");
+        setQuestionLoading(false);
+        return;
+      }
+
+      setSessionQueue(list.map((item) => item.id));
+      const first = list[0];
+      setActiveQuestion(first);
+      setNextUnsolvedId(list[1]?.id || res.data.nextUnsolvedId || null);
+      resetSolverState(first);
+      setMode("solve");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      console.log(e);
+      setNotice("Failed to start practice session.");
+    }
+    setQuestionLoading(false);
+  };
+
+  const goToNextUnsolved = async () => {
+    const nextFromQueue = sessionQueue.find((id) => id !== activeQuestion?.id);
+    const targetId = submitResult?.nextUnsolvedId || nextFromQueue || nextUnsolvedId;
+    if (!targetId) {
+      await fetchOverview();
+      setMode("all_done");
+      return;
+    }
+    setSessionQueue((prev) => prev.filter((id) => id !== activeQuestion?.id));
+    await openQuestion(targetId, true);
+  };
+
+  const handleSubmitMCQ = async (optionIdx) => {
+    if (selectedOption !== null || submitting || !activeQuestion) return;
+    setSelectedOption(optionIdx);
+    setSubmitting(true);
+    setSubmitError("");
+    const timeTaken = Math.max(1, Math.round((Date.now() - (startTime || Date.now())) / 1000));
+    try {
+      const res = await api.post("/practice/submit", {
+        questionId: activeQuestion.id,
+        userAnswerIndex: optionIdx,
+        timeTaken,
+      });
+      setSubmitResult(res.data);
+      applySubmitProgress(res.data, activeQuestion.id);
+      await fetchOverview();
+    } catch (e) {
+      setSelectedOption(null);
+      setSubmitError(e.response?.data?.message || "Submission failed. Please try again.");
+    }
     setSubmitting(false);
   };
 
-  const next = () => {
-    if (current + 1 >= questions.length) { fetchStats(); setMode("done"); }
-    else { setCurrent(c => c + 1); setSelected(null); setResult(null); setStartTime(Date.now()); }
+  const handleSubmitWritten = async () => {
+    if (submitting || !activeQuestion || !writtenText.trim()) return;
+    setSubmitting(true);
+    setSubmitError("");
+    const timeTaken = Math.max(1, Math.round((Date.now() - (startTime || Date.now())) / 1000));
+    try {
+      const res = await api.post("/practice/submit", {
+        questionId: activeQuestion.id,
+        writtenAnswer: writtenText,
+        timeTaken,
+      });
+      setSubmitResult(res.data);
+      applySubmitProgress(res.data, activeQuestion.id);
+      await fetchOverview();
+    } catch (e) {
+      setSubmitError(e.response?.data?.message || "Submission failed. Please try again.");
+    }
+    setSubmitting(false);
   };
 
-  const sc = (s) => s === "strong" ? "#00ffc8" : s === "average" ? "#ffd700" : "#ff6b6b";
+  const handleRunSample = async () => {
+    if (running || !activeQuestion) return;
+    setRunning(true);
+    setSubmitResult(null);
+    setActiveTestTab(0);
+    try {
+      const code = codeDrafts[language] ?? activeQuestion.starterCode?.[language] ?? "";
+      const res = await api.post("/practice/run", {
+        questionId: activeQuestion.id,
+        language,
+        code,
+      });
+      setRunResult(res.data);
+    } catch (e) {
+      setRunResult({
+        verdict: "Runtime Error",
+        error: e.response?.data?.message || "Failed to execute code.",
+        testResults: [],
+      });
+    }
+    setRunning(false);
+  };
 
-  if (mode === "quiz" && questions.length > 0) {
-    const q = questions[current];
+  const handleSubmitCode = async () => {
+    if (submitting || !activeQuestion) return;
+    setSubmitting(true);
+    setRunResult(null);
+    setActiveTestTab(0);
+    const timeTaken = Math.max(1, Math.round((Date.now() - (startTime || Date.now())) / 1000));
+    try {
+      const code = codeDrafts[language] ?? activeQuestion.starterCode?.[language] ?? "";
+      const res = await api.post("/practice/submit", {
+        questionId: activeQuestion.id,
+        language,
+        code,
+        timeTaken,
+      });
+      setSubmitResult(res.data);
+      applySubmitProgress(res.data, activeQuestion.id);
+      await fetchOverview();
+    } catch (e) {
+      setSubmitResult({
+        verdict: "Runtime Error",
+        isCorrect: false,
+        explanation: e.response?.data?.message || "Submission failed.",
+        testResults: [],
+      });
+    }
+    setSubmitting(false);
+  };
+
+  const handleCodeKeyDown = (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const target = e.target;
+      const start = target.selectionStart;
+      const end = target.selectionEnd;
+      const indent = language === "python" ? "    " : "  ";
+      const val = codeDrafts[language] || "";
+      const nextVal = `${val.slice(0, start)}${indent}${val.slice(end)}`;
+      setCodeDrafts((prev) => ({ ...prev, [language]: nextVal }));
+      requestAnimationFrame(() => {
+        target.selectionStart = target.selectionEnd = start + indent.length;
+      });
+    }
+  };
+
+  const statusScoreColor = (s) =>
+    s === "strong" ? "var(--accent-text)" : s === "average" ? "var(--warning)" : "var(--danger)";
+
+  if (loading) {
     return (
-      <div className="page-enter" style={{ maxWidth: 780, margin: "0 auto", padding: "40px 40px", position: "relative", zIndex: 10 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 28 }}>
-          <div>
-            <p className="mono" style={{ fontSize: 11, color: "rgba(0,255,200,0.4)", letterSpacing: 2, marginBottom: 6 }}>// PRACTICE SESSION</p>
-            <p style={{ fontSize: 18, fontWeight: 700, color: "white" }}>QUESTION {current + 1}<span className="mono" style={{ color: "rgba(255,255,255,0.25)", fontSize: 14 }}> / {questions.length}</span></p>
-          </div>
-          <div style={{ display: "flex", gap: 12 }}>
-            <span className="tag-neon-green" style={{ fontSize: 12, padding: "6px 14px", borderRadius: 2, letterSpacing: 1 }}>✓ {score.correct}</span>
-            <span className="tag-neon-red" style={{ fontSize: 12, padding: "6px 14px", borderRadius: 2, letterSpacing: 1 }}>✗ {score.wrong}</span>
+      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "60vh" }}>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ width: 32, height: 32, border: "2px solid var(--border)", borderTopColor: "var(--accent)", borderRadius: "50%", animation: "spin 0.8s linear infinite", margin: "0 auto 12px" }} />
+          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>Loading Practice Arena...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // ─── ALL SOLVED VIEW ──────────────────────────────────
+  if (mode === "all_done") {
+    return (
+      <div className="page-enter" style={{ maxWidth: 640, margin: "0 auto", padding: "60px 24px" }}>
+        <div className="saas-card" style={{ textAlign: "center", padding: "44px 32px" }}>
+          <p className="section-label" style={{ marginBottom: 10 }}>Set Completed</p>
+          <h2 style={{ fontSize: 28, fontWeight: 700, letterSpacing: -0.5, marginBottom: 10 }}>
+            All matching questions solved
+          </h2>
+          <p style={{ fontSize: 14, color: "var(--text-secondary)", lineHeight: 1.6, marginBottom: 24 }}>
+            You completed every matching question without repeating already-solved items. Jump to the next unsolved question or review solved items anytime.
+          </p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+            {nextUnsolvedId && (
+              <button onClick={() => openQuestion(nextUnsolvedId, false)} className="btn-primary" style={{ padding: "10px 20px" }}>
+                Next Unsolved →
+              </button>
+            )}
+            <button onClick={() => startPracticeUnsolved({ includeSolved: true })} className="btn-secondary" style={{ padding: "10px 18px" }}>
+              Review Solved
+            </button>
+            <button onClick={() => { setMode("browse"); fetchOverview(); }} className="btn-secondary" style={{ padding: "10px 18px" }}>
+              ← Back to Arena
+            </button>
           </div>
         </div>
+      </div>
+    );
+  }
 
-        <div className="neon-bar" style={{ marginBottom: 28 }}>
-          <div className="neon-bar-fill" style={{ width: `${((current + 1) / questions.length) * 100}%`, background: "#00ffc8", boxShadow: "0 0 8px rgba(0,255,200,0.4)" }} />
-        </div>
+  // ─── ACTIVE SOLVER VIEW ───────────────────────────────
+  if (mode === "solve" && activeQuestion) {
+    const q = activeQuestion;
+    const tMeta = TYPE_META[q.type] || TYPE_META.MCQ;
+    const dMeta = DIFF_META[q.difficulty] || DIFF_META.medium;
+    const activeCodeResult = submitResult?.type === "coding" ? submitResult : runResult;
+    const currentCode = codeDrafts[language] ?? q.starterCode?.[language] ?? "";
+    const lineCount = Math.max(12, currentCode.split("\n").length);
+    const writtenWordCount = writtenText.trim().split(/\s+/).filter(Boolean).length;
 
-        <NC accent="#00ffc8" style={{ marginBottom: 16 }}>
-          <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
-            <span className="tag-neon-green" style={{ fontSize: 9, padding: "3px 10px", borderRadius: 2, letterSpacing: 1 }}>{q.topic}</span>
-            <span style={{ background: "rgba(255,255,255,0.04)", color: "rgba(255,255,255,0.3)", border: "1px solid rgba(255,255,255,0.06)", fontSize: 9, padding: "3px 10px", borderRadius: 2, fontFamily: "Share Tech Mono, monospace", letterSpacing: 1 }}>{q.type.toUpperCase()}</span>
-            <span style={{ background: q.difficulty === "hard" ? "rgba(255,107,107,0.06)" : q.difficulty === "medium" ? "rgba(255,215,0,0.06)" : "rgba(0,255,200,0.06)", color: q.difficulty === "hard" ? "#ff6b6b" : q.difficulty === "medium" ? "#ffd700" : "#00ffc8", border: `1px solid ${q.difficulty === "hard" ? "rgba(255,107,107,0.2)" : q.difficulty === "medium" ? "rgba(255,215,0,0.2)" : "rgba(0,255,200,0.2)"}`, fontSize: 9, padding: "3px 10px", borderRadius: 2, fontFamily: "Share Tech Mono, monospace", letterSpacing: 1 }}>{q.difficulty.toUpperCase()}</span>
+    return (
+      <div className="page-enter" style={{ maxWidth: q.type === "coding" ? 1320 : 860, margin: "0 auto", padding: "24px 24px 60px" }}>
+        {/* Top bar */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 18 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <button
+              onClick={() => { setMode("browse"); fetchOverview(); }}
+              className="btn-secondary"
+              style={{ padding: "7px 14px", fontSize: 12 }}
+            >
+              ← Arena
+            </button>
+            <span style={{ fontSize: 13, color: "var(--text-secondary)", fontWeight: 500 }}>
+              {q.track} · {q.topic}
+            </span>
+            {q.solved && (
+              <span className="badge-accent" style={{ fontSize: 11, padding: "3px 10px" }}>
+                ✓ Solved
+              </span>
+            )}
           </div>
 
-          <p style={{ fontSize: 18, fontWeight: 600, color: "white", lineHeight: 1.5, marginBottom: 12, letterSpacing: 0.2 }}>{q.question}</p>
+          {(nextUnsolvedId || submitResult?.nextUnsolvedId) && (
+            <button
+              onClick={goToNextUnsolved}
+              disabled={questionLoading}
+              className="btn-primary"
+              style={{ padding: "7px 16px", fontSize: 12 }}
+            >
+              Next Unsolved →
+            </button>
+          )}
+        </div>
 
-          {q.description && (
-            <div style={{ background: "rgba(0,255,200,0.02)", border: "1px solid rgba(0,255,200,0.08)", borderRadius: 4, padding: "12px 16px", marginBottom: 16 }}>
-              <p className="mono" style={{ fontSize: 12, color: "rgba(255,255,255,0.35)", lineHeight: 1.7 }}>{q.description}</p>
-              {q.leetcode && (
-                <a href={q.leetcode} target="_blank" rel="noreferrer" style={{ display: "inline-block", marginTop: 10, fontSize: 11, color: "#ffd700", textDecoration: "none", background: "rgba(255,215,0,0.05)", border: "1px solid rgba(255,215,0,0.2)", padding: "4px 12px", borderRadius: 2, fontFamily: "Share Tech Mono, monospace", letterSpacing: 1 }}>
-                  SOLVE ON LEETCODE ↗
-                </a>
+        {/* CODING SOLVER */}
+        {q.type === "coding" ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: 16, alignItems: "start" }}>
+            <div className="saas-card" style={{ padding: 24 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
+                <span className={tMeta.cls} style={{ fontSize: 11, padding: "2px 9px" }}>{tMeta.label}</span>
+                <span className={dMeta.cls} style={{ fontSize: 11, padding: "2px 9px" }}>{dMeta.label}</span>
+                <span className="badge-neutral" style={{ fontSize: 11, padding: "2px 9px" }}>{q.source}</span>
+                {q.sourceUrl && (
+                  <a href={q.sourceUrl} target="_blank" rel="noreferrer" style={{ marginLeft: "auto", fontSize: 12, fontWeight: 500, color: "var(--accent-text)", textDecoration: "none" }}>
+                    Source ↗
+                  </a>
+                )}
+              </div>
+
+              <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 10, lineHeight: 1.3 }}>{q.question}</h2>
+              <p style={{ fontSize: 14, color: "var(--text-secondary)", lineHeight: 1.65, whiteSpace: "pre-line", marginBottom: 20 }}>
+                {q.description}
+              </p>
+
+              <div style={{ marginBottom: 18 }}>
+                <p className="section-label" style={{ marginBottom: 10 }}>Examples</p>
+                {q.examples?.map((ex, idx) => (
+                  <div key={idx} style={{ background: "var(--bg-surface-2)", border: "1px solid var(--border)", borderRadius: 8, padding: "12px 14px", marginBottom: 10 }}>
+                    <p className="mono" style={{ fontSize: 12, color: "var(--text-primary)", marginBottom: 4 }}>
+                      <span style={{ color: "var(--text-muted)" }}>Input: </span>{ex.input}
+                    </p>
+                    <p className="mono" style={{ fontSize: 12, color: "var(--accent-text)", marginBottom: ex.explanation ? 4 : 0 }}>
+                      <span style={{ color: "var(--text-muted)" }}>Output: </span>{ex.output}
+                    </p>
+                    {ex.explanation && (
+                      <p style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>{ex.explanation}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {q.constraints?.length > 0 && (
+                <div>
+                  <p className="section-label" style={{ marginBottom: 8 }}>Constraints</p>
+                  <ul className="mono" style={{ paddingLeft: 18, color: "var(--text-secondary)", lineHeight: 1.8 }}>
+                    {q.constraints.map((c, idx) => (
+                      <li key={idx} style={{ fontSize: 12 }}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <p className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 18 }}>
+                Function: <span style={{ color: "var(--accent-text)" }}>{q.functionName}</span> · {q.totalTestCount} test cases
+              </p>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="saas-card" style={{ padding: 0, overflow: "hidden" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: "var(--bg-surface-2)" }}>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {LANG_OPTIONS.map((lang) => (
+                      <button
+                        key={lang.id}
+                        onClick={() => setLanguage(lang.id)}
+                        style={{
+                          padding: "5px 12px",
+                          borderRadius: 6,
+                          fontSize: 12,
+                          fontWeight: language === lang.id ? 600 : 500,
+                          cursor: "pointer",
+                          border: `1px solid ${language === lang.id ? "var(--accent-border)" : "var(--border)"}`,
+                          background: language === lang.id ? "var(--accent-soft)" : "var(--bg-surface)",
+                          color: language === lang.id ? "var(--accent-text)" : "var(--text-secondary)",
+                        }}
+                      >
+                        {lang.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => setCodeDrafts((prev) => ({ ...prev, [language]: q.starterCode?.[language] || "" }))}
+                    className="btn-secondary"
+                    style={{ padding: "5px 10px", fontSize: 11 }}
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", background: "var(--code-bg)", minHeight: 310, maxHeight: 440, overflow: "auto" }}>
+                  <div className="mono" style={{ padding: "14px 10px 14px 12px", color: "var(--text-muted)", fontSize: 12, lineHeight: "21px", textAlign: "right", userSelect: "none", borderRight: "1px solid var(--border)", minWidth: 38 }}>
+                    {Array.from({ length: lineCount }, (_, i) => <div key={i}>{i + 1}</div>)}
+                  </div>
+                  <textarea
+                    value={currentCode}
+                    onChange={(e) => setCodeDrafts((prev) => ({ ...prev, [language]: e.target.value }))}
+                    onKeyDown={handleCodeKeyDown}
+                    spellCheck={false}
+                    className="mono"
+                    style={{ flex: 1, background: "transparent", color: "var(--text-primary)", border: "none", outline: "none", resize: "vertical", padding: "14px 16px", fontSize: 13, lineHeight: "21px", minHeight: 310, tabSize: language === "python" ? 4 : 2, whiteSpace: "pre" }}
+                  />
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, padding: "10px 14px", borderTop: "1px solid var(--border)", background: "var(--bg-surface-2)" }}>
+                  <p style={{ fontSize: 11, color: "var(--text-muted)" }}>Tab to indent · 2.5s time limit</p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      onClick={handleRunSample}
+                      disabled={running || submitting}
+                      className="btn-secondary"
+                      style={{ padding: "8px 16px", fontSize: 12 }}
+                    >
+                      {running ? "Running..." : "Run Sample"}
+                    </button>
+                    <button onClick={handleSubmitCode} disabled={running || submitting} className="btn-primary" style={{ padding: "8px 18px", fontSize: 12 }}>
+                      {submitting ? "Judging..." : "Submit Solution"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {activeCodeResult && (
+                <div className="saas-card" style={{ padding: 20 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <span style={{ fontSize: 18, fontWeight: 700, color: getVerdictColor(activeCodeResult.verdict) }}>
+                        {activeCodeResult.verdict}
+                      </span>
+                      {typeof activeCodeResult.totalTests === "number" && activeCodeResult.totalTests > 0 && (
+                        <span className="tabular" style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+                          {activeCodeResult.passedTests}/{activeCodeResult.totalTests} test cases passed
+                        </span>
+                      )}
+                    </div>
+                    {typeof activeCodeResult.runtimeMs === "number" && (
+                      <span className="tabular" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        Runtime: {activeCodeResult.runtimeMs}ms
+                      </span>
+                    )}
+                  </div>
+
+                  {submitResult?.accepted && (
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, padding: "10px 14px", borderRadius: 8, background: "var(--accent-soft)", border: "1px solid var(--accent-border)", marginBottom: 14 }}>
+                      <p style={{ fontSize: 13, fontWeight: 500, color: "var(--accent-text)" }}>
+                        Marked as solved &amp; logged to Consistency Tracker
+                      </p>
+                      {submitResult.nextUnsolvedId && (
+                        <button onClick={goToNextUnsolved} className="btn-primary" style={{ padding: "6px 12px", fontSize: 12 }}>
+                          Next Unsolved →
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {activeCodeResult.error && (
+                    <pre className="mono" style={{ background: "var(--danger-soft)", border: "1px solid var(--danger-border)", borderRadius: 8, padding: "10px 12px", color: "var(--danger)", fontSize: 12, lineHeight: 1.6, overflowX: "auto", marginBottom: 12, whiteSpace: "pre-wrap" }}>
+                      {activeCodeResult.error}
+                    </pre>
+                  )}
+
+                  {activeCodeResult.testResults?.length > 0 && (
+                    <div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+                        {activeCodeResult.testResults.map((tc, idx) => (
+                          <button
+                            key={tc.index}
+                            onClick={() => setActiveTestTab(idx)}
+                            style={{
+                              padding: "5px 11px",
+                              borderRadius: 6,
+                              fontSize: 12,
+                              fontWeight: 500,
+                              cursor: "pointer",
+                              border: `1px solid ${activeTestTab === idx ? (tc.passed ? "var(--accent-border)" : "var(--danger-border)") : "var(--border)"}`,
+                              background: tc.passed ? "var(--accent-soft)" : "var(--danger-soft)",
+                              color: tc.passed ? "var(--accent-text)" : "var(--danger)",
+                            }}
+                          >
+                            {tc.passed ? "✓" : "✗"} Case {tc.index}{tc.isSample ? "" : " (Hidden)"}
+                          </button>
+                        ))}
+                      </div>
+
+                      {(() => {
+                        const tc = activeCodeResult.testResults[activeTestTab] || activeCodeResult.testResults[0];
+                        if (!tc) return null;
+                        return (
+                          <div style={{ background: "var(--bg-surface-2)", border: "1px solid var(--border)", borderRadius: 8, padding: "12px 14px" }}>
+                            <p className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 6 }}>
+                              <span style={{ color: "var(--text-muted)" }}>Input: </span>{tc.input}
+                            </p>
+                            <p className="mono" style={{ fontSize: 12, color: "var(--accent-text)", marginBottom: 6 }}>
+                              <span style={{ color: "var(--text-muted)" }}>Expected: </span>{tc.expected}
+                            </p>
+                            <p className="mono" style={{ fontSize: 12, color: tc.passed ? "var(--accent-text)" : "var(--danger)" }}>
+                              <span style={{ color: "var(--text-muted)" }}>Output: </span>{tc.actual}
+                            </p>
+                            {tc.stdout && (
+                              <pre className="mono" style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)", fontSize: 12, color: "var(--text-secondary)", whiteSpace: "pre-wrap" }}>
+                                Console: {tc.stdout}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          )}
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {q.options.map((opt, i) => {
-              let bg = "rgba(255,255,255,0.02)", border = "rgba(255,255,255,0.06)", color = "rgba(255,255,255,0.5)";
-              if (selected !== null) {
-                if (result?.isCorrect && i === selected) { bg = "rgba(0,255,200,0.06)"; border = "rgba(0,255,200,0.3)"; color = "#00ffc8"; }
-                else if (!result?.isCorrect && i === selected) { bg = "rgba(255,107,107,0.06)"; border = "rgba(255,107,107,0.3)"; color = "#ff6b6b"; }
-              }
-              return (
-                <button key={i} onClick={() => answer(i)} disabled={selected !== null || submitting} style={{ background: bg, border: `1px solid ${border}`, borderRadius: 4, padding: "12px 16px", textAlign: "left", fontSize: 14, fontWeight: 600, color, cursor: selected !== null ? "default" : "pointer", transition: "all 0.15s", display: "flex", gap: 12, alignItems: "center", fontFamily: "Rajdhani, sans-serif", letterSpacing: 0.3 }}>
-                  <span className="mono" style={{ width: 24, height: 24, borderRadius: 3, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, flexShrink: 0 }}>
-                    {["A","B","C","D"][i]}
-                  </span>
-                  {opt}
-                </button>
-              );
-            })}
           </div>
-
-          {result && (
-            <div style={{ marginTop: 16, padding: "12px 16px", background: result.isCorrect ? "rgba(0,255,200,0.04)" : "rgba(255,107,107,0.04)", border: `1px solid ${result.isCorrect ? "rgba(0,255,200,0.2)" : "rgba(255,107,107,0.2)"}`, borderRadius: 4 }}>
-              <p className="mono" style={{ fontSize: 12, color: result.isCorrect ? "#00ffc8" : "#ff6b6b", letterSpacing: 0.5 }}>{result.explanation.toUpperCase()}</p>
+        ) : (
+          /* MCQ & WRITTEN SOLVER */
+          <div className="saas-card" style={{ padding: 28 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+              <span className={tMeta.cls} style={{ fontSize: 11, padding: "2px 9px" }}>{tMeta.label}</span>
+              <span className={dMeta.cls} style={{ fontSize: 11, padding: "2px 9px" }}>{dMeta.label}</span>
+              <span className="badge-neutral" style={{ fontSize: 11, padding: "2px 9px" }}>{q.source}</span>
             </div>
-          )}
-        </NC>
 
-        {result && (
-          <button onClick={next} className="btn-neon" style={{ width: "100%", padding: 14, borderRadius: 4, fontSize: 14, letterSpacing: 2 }}>
-            {current + 1 >= questions.length ? "VIEW RESULTS →" : "NEXT QUESTION →"}
-          </button>
+            <h2 style={{ fontSize: 20, fontWeight: 600, lineHeight: 1.45, marginBottom: 12 }}>
+              {q.question}
+            </h2>
+            {q.description && (
+              <p style={{ fontSize: 14, color: "var(--text-secondary)", lineHeight: 1.6, marginBottom: 18 }}>
+                {q.description}
+              </p>
+            )}
+
+            {q.type === "MCQ" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {q.options?.map((opt, idx) => {
+                  let bg = "var(--bg-surface-2)", border = "var(--border)", color = "var(--text-primary)";
+                  if (selectedOption !== null && submitResult) {
+                    if (submitResult.isCorrect && idx === selectedOption) {
+                      bg = "var(--accent-soft)"; border = "var(--accent-border)"; color = "var(--accent-text)";
+                    } else if (!submitResult.isCorrect && idx === selectedOption) {
+                      bg = "var(--danger-soft)"; border = "var(--danger-border)"; color = "var(--danger)";
+                    } else if (opt === submitResult.correctAnswer) {
+                      bg = "var(--accent-soft)"; border = "var(--accent-border)"; color = "var(--accent-text)";
+                    }
+                  }
+                  return (
+                    <button
+                      key={idx}
+                      onClick={() => handleSubmitMCQ(idx)}
+                      disabled={selectedOption !== null || submitting}
+                      style={{
+                        background: bg,
+                        border: `1px solid ${border}`,
+                        borderRadius: 8,
+                        padding: "12px 16px",
+                        textAlign: "left",
+                        fontSize: 14,
+                        fontWeight: 500,
+                        color,
+                        cursor: selectedOption !== null ? "default" : "pointer",
+                        display: "flex",
+                        gap: 12,
+                        alignItems: "center",
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 6,
+                          background: "var(--bg-surface)",
+                          border: "1px solid var(--border)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: 12,
+                          fontWeight: 600,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {["A", "B", "C", "D"][idx]}
+                      </span>
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {q.type === "written" && (
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <p className="section-label">Your Written Answer</p>
+                  <span style={{ fontSize: 12, color: writtenWordCount >= (q.minWords || 10) ? "var(--accent-text)" : "var(--text-muted)" }}>
+                    {writtenWordCount} / {q.minWords || 10}+ words
+                  </span>
+                </div>
+                <textarea
+                  value={writtenText}
+                  onChange={(e) => setWrittenText(e.target.value)}
+                  placeholder="Type your concise technical explanation here..."
+                  rows={6}
+                  className="input-saas"
+                  style={{ resize: "vertical", lineHeight: 1.6, marginBottom: 14 }}
+                />
+                <button
+                  onClick={handleSubmitWritten}
+                  disabled={submitting || !writtenText.trim()}
+                  className="btn-primary"
+                  style={{ padding: "10px 22px" }}
+                >
+                  {submitting ? "Evaluating..." : "Submit Answer"}
+                </button>
+              </div>
+            )}
+
+            {submitError && (
+              <div style={{ marginTop: 14, padding: "10px 14px", borderRadius: 8, background: "var(--danger-soft)", border: "1px solid var(--danger-border)" }}>
+                <p style={{ fontSize: 13, color: "var(--danger)" }}>{submitError}</p>
+              </div>
+            )}
+
+            {submitResult && (
+              <div
+                style={{
+                  marginTop: 20,
+                  padding: "16px 18px",
+                  borderRadius: 8,
+                  background: submitResult.isCorrect ? "var(--accent-soft)" : "var(--danger-soft)",
+                  border: `1px solid ${submitResult.isCorrect ? "var(--accent-border)" : "var(--danger-border)"}`,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                  <span style={{ fontSize: 17, fontWeight: 700, color: submitResult.isCorrect ? "var(--accent-text)" : "var(--danger)" }}>
+                    {submitResult.verdict}
+                  </span>
+                  {submitResult.scorePercent !== undefined && (
+                    <span className="tabular" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Concept match: {submitResult.scorePercent}%
+                    </span>
+                  )}
+                </div>
+                <p style={{ fontSize: 13, color: "var(--text-primary)", lineHeight: 1.6, marginBottom: 10 }}>
+                  {submitResult.explanation}
+                </p>
+
+                {q.type === "written" && (submitResult.matchedConcepts?.length > 0 || submitResult.missingConcepts?.length > 0) && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+                    {submitResult.matchedConcepts?.map((c) => (
+                      <span key={c} className="badge-accent" style={{ fontSize: 11, padding: "3px 9px" }}>
+                        ✓ {c}
+                      </span>
+                    ))}
+                    {submitResult.missingConcepts?.map((c) => (
+                      <span key={c} className="badge-warning" style={{ fontSize: 11, padding: "3px 9px" }}>
+                        + Missing: {c}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {submitResult.modelAnswer && (
+                  <div style={{ padding: "12px 14px", background: "var(--bg-surface)", border: "1px solid var(--border)", borderRadius: 8, marginBottom: 12 }}>
+                    <p className="section-label" style={{ marginBottom: 6 }}>Model Answer</p>
+                    <p style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.6 }}>{submitResult.modelAnswer}</p>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10 }}>
+                  <p style={{ fontSize: 12, color: submitResult.isCorrect ? "var(--accent-text)" : "var(--text-secondary)" }}>
+                    {submitResult.isCorrect
+                      ? "Marked as solved & logged to Consistency Tracker."
+                      : "Try again or jump to the next unsolved question."}
+                  </p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {q.type === "MCQ" && !submitResult.isCorrect && (
+                      <button
+                        onClick={() => { setSelectedOption(null); setSubmitResult(null); }}
+                        className="btn-secondary"
+                        style={{ padding: "6px 14px", fontSize: 12 }}
+                      >
+                        Retry
+                      </button>
+                    )}
+                    {submitResult.nextUnsolvedId && (
+                      <button onClick={goToNextUnsolved} className="btn-primary" style={{ padding: "6px 14px", fontSize: 12 }}>
+                        Next Unsolved →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
     );
   }
 
-  if (mode === "done") return (
-    <div className="page-enter" style={{ maxWidth: 600, margin: "0 auto", padding: "40px 40px", position: "relative", zIndex: 10 }}>
-      <NC style={{ textAlign: "center", padding: 56 }}>
-        <p className="mono neon-green neon-text" style={{ fontSize: 11, letterSpacing: 3, marginBottom: 16 }}>// SESSION COMPLETE</p>
-        <h2 style={{ fontSize: 40, fontWeight: 700, letterSpacing: -1, color: "white", marginBottom: 28 }}>
-          {Math.round((score.correct / questions.length) * 100)}% <span className="neon-green">ACCURACY</span>
-        </h2>
-        <div style={{ display: "flex", gap: 16, justifyContent: "center", marginBottom: 32 }}>
-          <NC accent="#00ffc8" style={{ padding: "20px 32px" }}>
-            <p className="game-label" style={{ marginBottom: 8 }}>CORRECT</p>
-            <p style={{ fontSize: 36, fontWeight: 700, color: "#00ffc8", textShadow: "0 0 15px rgba(0,255,200,0.4)" }}>{score.correct}</p>
-          </NC>
-          <NC accent="#ff6b6b" style={{ padding: "20px 32px" }}>
-            <p className="game-label" style={{ marginBottom: 8 }}>WRONG</p>
-            <p style={{ fontSize: 36, fontWeight: 700, color: "#ff6b6b", textShadow: "0 0 15px rgba(255,107,107,0.4)" }}>{score.wrong}</p>
-          </NC>
-        </div>
-        <div style={{ display: "flex", gap: 12 }}>
-          <button onClick={start} className="btn-neon" style={{ flex: 1, padding: 12, borderRadius: 4, fontSize: 13, letterSpacing: 1.5 }}>PRACTICE AGAIN →</button>
-          <button onClick={() => setMode("stats")} style={{ flex: 1, padding: 12, borderRadius: 4, fontSize: 13, letterSpacing: 1.5, background: "transparent", border: "1px solid rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.3)", cursor: "pointer", fontFamily: "Rajdhani, sans-serif", fontWeight: 700 }}>VIEW STATS</button>
-        </div>
-      </NC>
-    </div>
-  );
+  // ─── BROWSE MODE ──────────────────────────────────────
+  const activeTrack = curriculum?.activeTrack || { id: "SWE", label: "Software Engineer" };
+  const summary = curriculum?.summary || { totalQuestions: 0, totalSolved: 0, totalUnsolved: 0, progressPercent: 0, typeCounts: {} };
+  const allSections = curriculum?.sections || [];
+  const needle = searchQuery.trim().toLowerCase();
+
+  const filteredSections = allSections
+    .filter((sec) => sectionFilter === "all" || sec.id === sectionFilter)
+    .map((sec) => ({
+      ...sec,
+      visibleQuestions: sec.questions.filter((q) => {
+        if (typeFilter !== "all" && q.type !== typeFilter) return false;
+        if (difficultyFilter !== "all" && q.difficulty !== difficultyFilter) return false;
+        if (statusFilter === "solved" && !q.solved) return false;
+        if (statusFilter === "unsolved" && q.solved) return false;
+        if (needle && !q.question.toLowerCase().includes(needle) && !q.source.toLowerCase().includes(needle)) return false;
+        return true;
+      }),
+    }))
+    .filter((sec) => sec.visibleQuestions.length > 0);
 
   return (
-    <div className="page-enter" style={{ maxWidth: 1100, margin: "0 auto", padding: "40px 40px", position: "relative", zIndex: 10 }}>
-      <div style={{ marginBottom: 40 }}>
-        <p className="mono" style={{ fontSize: 11, color: "rgba(0,255,200,0.4)", letterSpacing: 3, marginBottom: 10 }}>// TRAINING MODULE</p>
-        <h1 style={{ fontSize: 44, fontWeight: 700, letterSpacing: -1, color: "white", marginBottom: 6 }}>Practice <span className="neon-green neon-text">Arena</span></h1>
-        <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.2)", letterSpacing: 1 }}>ANSWER REAL MCQs AND DSA PROBLEMS · TRACK PERFORMANCE</p>
+    <div className="page-enter" style={{ maxWidth: 1180, margin: "0 auto", padding: "32px 24px 64px" }}>
+      {/* Header */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 16, marginBottom: 20 }}>
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+            <span className="badge-accent" style={{ padding: "3px 10px" }}>{activeTrack.label}</span>
+            <span className="badge-neutral" style={{ padding: "3px 10px" }}>
+              {summary.totalQuestions} questions · MCQs, Written &amp; Coding
+            </span>
+          </div>
+          <h1 style={{ fontSize: 30, fontWeight: 700, letterSpacing: -0.6 }}>
+            Practice Arena
+          </h1>
+        </div>
+
+        <button
+          onClick={() => startPracticeUnsolved()}
+          disabled={questionLoading}
+          className="btn-primary"
+          style={{ padding: "10px 20px" }}
+        >
+          {questionLoading ? "Loading..." : "Start Practice (Unsolved) →"}
+        </button>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 16, marginBottom: 24 }}>
-        {[
-          { label: "TOTAL SOLVED", value: records?.total || 0, accent: "#00ffc8" },
-          { label: "CORRECT", value: records?.correct || 0, accent: "#34d399" },
-          { label: "WRONG", value: records?.wrong || 0, accent: "#ff6b6b" },
-          { label: "ACCURACY", value: `${records?.accuracy || 0}%`, accent: "#a78bfa" },
-        ].map(s => (
-          <NC key={s.label} accent={s.accent}>
-            <p className="game-label" style={{ marginBottom: 10 }}>{s.label}</p>
-            <p className="neon-text" style={{ fontSize: 42, fontWeight: 700, letterSpacing: -1, color: s.accent, textShadow: `0 0 20px ${s.accent}60` }}>{s.value}</p>
-          </NC>
-        ))}
+      {notice && (
+        <div style={{ background: "var(--warning-soft)", border: "1px solid var(--warning-border)", borderRadius: 8, padding: "10px 14px", marginBottom: 16 }}>
+          <p style={{ fontSize: 13, color: "var(--warning)" }}>{notice}</p>
+        </div>
+      )}
+
+      {/* Top stats strip */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 14, marginBottom: 20 }}>
+        <div className="saas-card" style={{ padding: 20 }}>
+          <p className="section-label" style={{ marginBottom: 8 }}>Solved</p>
+          <p className="tabular" style={{ fontSize: 30, fontWeight: 700, color: "var(--accent-text)", lineHeight: 1.1 }}>
+            {summary.totalSolved}
+            <span style={{ fontSize: 15, fontWeight: 500, color: "var(--text-muted)" }}> / {summary.totalQuestions}</span>
+          </p>
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${summary.totalSolved > 0 ? Math.max(summary.progressPercent, 1) : 0}%` }} />
+          </div>
+        </div>
+        <div className="saas-card" style={{ padding: 20 }}>
+          <p className="section-label" style={{ marginBottom: 8 }}>Unsolved Remaining</p>
+          <p className="tabular" style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.1 }}>{summary.totalUnsolved}</p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
+            {summary.typeCounts?.MCQ || 0} MCQ · {summary.typeCounts?.written || 0} Written · {summary.typeCounts?.coding || 0} Coding
+          </p>
+        </div>
+        <div className="saas-card" style={{ padding: 20 }}>
+          <p className="section-label" style={{ marginBottom: 8 }}>Overall Accuracy</p>
+          <p className="tabular" style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.1 }}>{records?.accuracy || 0}%</p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>{records?.total || 0} total attempts</p>
+        </div>
+        <div className="saas-card" style={{ padding: 20 }}>
+          <p className="section-label" style={{ marginBottom: 8 }}>Completion</p>
+          <p className="tabular" style={{ fontSize: 30, fontWeight: 700, color: "var(--accent-text)", lineHeight: 1.1 }}>{summary.progressPercent}%</p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>Across {allSections.length} topics</p>
+        </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 20 }}>
-        <NC accent="#00ffc8">
-          <p className="game-label" style={{ marginBottom: 20 }}>// CONFIGURE SESSION</p>
-          <div style={{ marginBottom: 16 }}>
-            <p className="game-label" style={{ marginBottom: 10 }}>SELECT TOPIC</p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {TOPICS.map(t => (
-                <button key={t} onClick={() => setTopic(t)} className="mono" style={{ padding: "6px 14px", borderRadius: 2, border: `1px solid ${topic === t ? "rgba(0,255,200,0.4)" : "rgba(255,255,255,0.06)"}`, background: topic === t ? "rgba(0,255,200,0.06)" : "transparent", color: topic === t ? "#00ffc8" : "rgba(255,255,255,0.3)", fontSize: 10, cursor: "pointer", letterSpacing: 1, textTransform: "uppercase", transition: "all 0.15s", textShadow: topic === t ? "0 0 8px rgba(0,255,200,0.4)" : "none" }}>
-                  {t}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div style={{ marginBottom: 24 }}>
-            <p className="game-label" style={{ marginBottom: 10 }}>DIFFICULTY</p>
-            <div style={{ display: "flex", gap: 6 }}>
-              {DIFFS.map(d => (
-                <button key={d} onClick={() => setDiff(d)} className="mono" style={{ padding: "6px 14px", borderRadius: 2, border: `1px solid ${diff === d ? "rgba(0,255,200,0.4)" : "rgba(255,255,255,0.06)"}`, background: diff === d ? "rgba(0,255,200,0.06)" : "transparent", color: diff === d ? "#00ffc8" : "rgba(255,255,255,0.3)", fontSize: 10, cursor: "pointer", letterSpacing: 1, textTransform: "uppercase", transition: "all 0.15s" }}>
-                  {d}
-                </button>
-              ))}
-            </div>
-          </div>
-          <button onClick={start} disabled={loading} className="btn-neon" style={{ width: "100%", padding: 14, borderRadius: 4, fontSize: 14, letterSpacing: 2 }}>
-            START PRACTICE →
+      {/* Filters Panel */}
+      <div className="saas-card" style={{ marginBottom: 20, padding: 18 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
+          <button
+            onClick={() => setSectionFilter("all")}
+            style={{
+              padding: "6px 12px",
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: sectionFilter === "all" ? 600 : 500,
+              cursor: "pointer",
+              border: `1px solid ${sectionFilter === "all" ? "var(--accent-border)" : "var(--border)"}`,
+              background: sectionFilter === "all" ? "var(--accent-soft)" : "var(--bg-surface-2)",
+              color: sectionFilter === "all" ? "var(--accent-text)" : "var(--text-secondary)",
+            }}
+          >
+            All ({summary.totalSolved}/{summary.totalQuestions})
           </button>
-          <div style={{ marginTop: 16, padding: 14, background: "rgba(255,255,255,0.02)", borderRadius: 4, border: "1px solid rgba(255,255,255,0.04)" }}>
-            <p className="game-label" style={{ marginBottom: 10 }}>EXTERNAL PLATFORMS</p>
-            {[
-              { name: "LEETCODE", url: "https://leetcode.com", color: "#ffd700" },
-              { name: "GFG", url: "https://geeksforgeeks.org", color: "#00ffc8" },
-              { name: "HACKERRANK", url: "https://hackerrank.com", color: "#a78bfa" },
-              { name: "INTERVIEWBIT", url: "https://interviewbit.com", color: "#34d399" },
-            ].map(s => (
-              <a key={s.name} href={s.url} target="_blank" rel="noreferrer" style={{ display: "inline-block", margin: "3px 4px", padding: "3px 10px", background: "rgba(255,255,255,0.03)", color: s.color, borderRadius: 2, fontSize: 10, textDecoration: "none", border: `1px solid ${s.color}20`, fontFamily: "Share Tech Mono, monospace", letterSpacing: 1 }}>
-                {s.name} ↗
-              </a>
-            ))}
-          </div>
-        </NC>
+          {allSections.map((sec) => {
+            const active = sectionFilter === sec.id;
+            return (
+              <button
+                key={sec.id}
+                onClick={() => setSectionFilter(sec.id)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: 6,
+                  fontSize: 12,
+                  fontWeight: active ? 600 : 500,
+                  cursor: "pointer",
+                  border: `1px solid ${active ? "var(--accent-border)" : "var(--border)"}`,
+                  background: active ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                  color: active ? "var(--accent-text)" : "var(--text-secondary)",
+                }}
+              >
+                {sec.shortName} ({sec.solved}/{sec.total})
+              </button>
+            );
+          })}
+        </div>
 
-        <NC accent="#a78bfa">
-          <p className="game-label" style={{ marginBottom: 20 }}>// TOPIC PERFORMANCE</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+          <input
+            type="text"
+            className="input-saas"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search questions or concepts..."
+            style={{ flex: "1 1 240px", padding: "8px 12px", fontSize: 13 }}
+          />
+          <select className="select-saas" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} style={{ width: "auto", padding: "8px 12px", fontSize: 13 }}>
+            <option value="all">All Types</option>
+            <option value="MCQ">MCQ</option>
+            <option value="written">Written</option>
+            <option value="coding">Coding</option>
+          </select>
+          <select className="select-saas" value={difficultyFilter} onChange={(e) => setDifficultyFilter(e.target.value)} style={{ width: "auto", padding: "8px 12px", fontSize: 13 }}>
+            <option value="all">All Levels</option>
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+          <select className="select-saas" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ width: "auto", padding: "8px 12px", fontSize: 13 }}>
+            <option value="all">All Status</option>
+            <option value="unsolved">Unsolved</option>
+            <option value="solved">Solved</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Topic / Section-Wise Question Lists */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 18, marginBottom: 24 }}>
+        {filteredSections.length === 0 ? (
+          <div className="saas-card" style={{ textAlign: "center", padding: 36 }}>
+            <p style={{ fontSize: 14, color: "var(--text-secondary)" }}>
+              No questions match the current filters.
+            </p>
+          </div>
+        ) : (
+          filteredSections.map((sec) => {
+            const limit = visibleCounts[sec.id] || PAGE_SIZE;
+            const displayed = sec.visibleQuestions.slice(0, limit);
+            const hasMore = sec.visibleQuestions.length > limit;
+
+            return (
+              <div key={sec.id} className="saas-card" style={{ padding: 20 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <h2 style={{ fontSize: 18, fontWeight: 700 }}>{sec.name}</h2>
+                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {sec.solved}/{sec.total} solved · {sec.visibleQuestions.length} shown
+                    </span>
+                  </div>
+                  {sec.remaining > 0 && (
+                    <button
+                      onClick={() => startPracticeUnsolved({ topic: sec.id })}
+                      className="btn-secondary"
+                      style={{ fontSize: 12, padding: "6px 12px" }}
+                    >
+                      Start {sec.shortName} (Unsolved) →
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {displayed.map((q) => {
+                    const tMeta = TYPE_META[q.type] || TYPE_META.MCQ;
+                    const dMeta = DIFF_META[q.difficulty] || DIFF_META.medium;
+
+                    return (
+                      <div
+                        key={q.id}
+                        onClick={() => openQuestion(q.id, false)}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 14,
+                          padding: "10px 14px",
+                          borderRadius: 8,
+                          background: q.solved ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                          border: `1px solid ${q.solved ? "var(--accent-border)" : "var(--border)"}`,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, flex: 1 }}>
+                          <span
+                            style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: "50%",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              fontSize: 11,
+                              fontWeight: 700,
+                              flexShrink: 0,
+                              color: q.solved ? "var(--accent-text)" : q.status === "attempted" ? "var(--warning)" : "var(--text-muted)",
+                              border: `1px solid ${q.solved ? "var(--accent-border)" : q.status === "attempted" ? "var(--warning-border)" : "var(--border-strong)"}`,
+                              background: "var(--bg-surface)",
+                            }}
+                            title={q.solved ? "Solved" : q.status === "attempted" ? "Attempted" : "Unsolved"}
+                          >
+                            {q.solved ? "✓" : q.status === "attempted" ? "↻" : ""}
+                          </span>
+
+                          <span className={tMeta.cls} style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}>
+                            {tMeta.label}
+                          </span>
+
+                          <span style={{ fontSize: 14, fontWeight: 500, color: q.solved ? "var(--text-secondary)" : "var(--text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {q.question}
+                          </span>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{q.source}</span>
+                          <span className={dMeta.cls} style={{ fontSize: 11, padding: "2px 8px" }}>
+                            {dMeta.label}
+                          </span>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: q.solved ? "var(--accent-text)" : "var(--text-secondary)", minWidth: 56, textAlign: "right" }}>
+                            {q.solved ? "Review" : "Solve →"}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {hasMore && (
+                  <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 14 }}>
+                    <button
+                      onClick={() => setVisibleCounts((prev) => ({ ...prev, [sec.id]: (prev[sec.id] || PAGE_SIZE) + 25 }))}
+                      className="btn-secondary"
+                      style={{ padding: "7px 14px", fontSize: 12 }}
+                    >
+                      Show 25 more ({sec.visibleQuestions.length - limit} left)
+                    </button>
+                    <button
+                      onClick={() => setVisibleCounts((prev) => ({ ...prev, [sec.id]: sec.visibleQuestions.length }))}
+                      className="btn-secondary"
+                      style={{ padding: "7px 14px", fontSize: 12, color: "var(--accent-text)" }}
+                    >
+                      Show all {sec.visibleQuestions.length}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Topic performance + Recent submissions */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16 }}>
+        <div className="saas-card" style={{ padding: 22 }}>
+          <p className="section-label" style={{ marginBottom: 16 }}>Topic Performance</p>
           {topicAnalysis.length === 0 ? (
-            <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.15)", letterSpacing: 1 }}>NO RECORDS YET. START PRACTICING!</p>
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>No attempts yet — start solving to track topic accuracy.</p>
           ) : (
-            <div>
-              {topicAnalysis.map(t => (
-                <div key={t.topic} style={{ marginBottom: 16 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <p style={{ fontSize: 15, fontWeight: 700, color: "white", letterSpacing: 0.3 }}>{t.topic}</p>
-                      <span className="mono" style={{ fontSize: 9, padding: "2px 8px", borderRadius: 2, letterSpacing: 1, background: `${sc(t.status)}10`, color: sc(t.status), border: `1px solid ${sc(t.status)}30` }}>{t.status.toUpperCase()}</span>
-                    </div>
-                    <p className="mono neon-text" style={{ fontSize: 13, fontWeight: 700, color: sc(t.status), textShadow: `0 0 8px ${sc(t.status)}60` }}>{t.accuracy}%</p>
+            topicAnalysis.map((t) => (
+              <div key={t.topic} style={{ marginBottom: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
+                  <span style={{ fontSize: 14, fontWeight: 600 }}>{t.topic}</span>
+                  <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: statusScoreColor(t.status) }}>{t.accuracy}%</span>
+                </div>
+                <div className="progress-track" style={{ marginTop: 4 }}>
+                  <div className="progress-fill" style={{ width: `${t.accuracy}%`, background: statusScoreColor(t.status) }} />
+                </div>
+                <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>{t.correct}/{t.total} accepted</p>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="saas-card" style={{ padding: 22 }}>
+          <p className="section-label" style={{ marginBottom: 16 }}>Recent Submissions</p>
+          {!records?.records?.length ? (
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>No submissions yet.</p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {records.records.slice(0, 6).map((r, idx) => (
+                <div key={r._id || idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "9px 12px", borderRadius: 8, background: "var(--bg-surface-2)", border: "1px solid var(--border)" }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <p style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {r.title || r.questionId}
+                    </p>
+                    <p style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {r.topic} · {r.type}{r.language ? ` · ${r.language}` : ""}
+                    </p>
                   </div>
-                  <div className="neon-bar">
-                    <div className="neon-bar-fill" style={{ width: `${t.accuracy}%`, background: sc(t.status), boxShadow: `0 0 8px ${sc(t.status)}60` }} />
-                  </div>
-                  <p className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.2)", marginTop: 4, letterSpacing: 0.5 }}>{t.correct}/{t.total} CORRECT</p>
+                  <span className={r.isCorrect ? "badge-accent" : "badge-danger"} style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}>
+                    {r.verdict || (r.isCorrect ? "Accepted" : "Wrong Answer")}
+                  </span>
                 </div>
               ))}
             </div>
           )}
-        </NC>
+        </div>
       </div>
-
-      {records?.records?.length > 0 && (
-        <NC accent="#ffd700">
-          <p className="game-label" style={{ marginBottom: 16 }}>// RECENT HISTORY</p>
-          <div>
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr 1fr", padding: "8px 12px", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-              {["QUESTION ID","TOPIC","RESULT","DIFFICULTY","TIME"].map(h => (
-                <p key={h} className="game-label">{h}</p>
-              ))}
-            </div>
-            {records.records.slice(0, 8).map((r, i) => (
-              <div key={i} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr 1fr", padding: "10px 12px", borderBottom: "1px solid rgba(255,255,255,0.03)", transition: "background 0.2s" }}
-                onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.02)"}
-                onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-                <p className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.2)", letterSpacing: 0.5 }}>{r.questionId}</p>
-                <p style={{ fontSize: 13, fontWeight: 600, color: "white" }}>{r.topic}</p>
-                <span className="mono" style={{ fontSize: 10, padding: "2px 8px", borderRadius: 2, letterSpacing: 1, background: r.isCorrect ? "rgba(0,255,200,0.06)" : "rgba(255,107,107,0.06)", color: r.isCorrect ? "#00ffc8" : "#ff6b6b", border: `1px solid ${r.isCorrect ? "rgba(0,255,200,0.2)" : "rgba(255,107,107,0.2)"}`, display: "inline-block", width: "fit-content" }}>{r.isCorrect ? "CORRECT" : "WRONG"}</span>
-                <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.3)", letterSpacing: 0.5 }}>{r.difficulty.toUpperCase()}</p>
-                <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.3)" }}>{r.timeTaken}S</p>
-              </div>
-            ))}
-          </div>
-        </NC>
-      )}
     </div>
   );
 };
