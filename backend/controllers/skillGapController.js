@@ -1,4 +1,4 @@
-const User = require("../models/User");
+const { getProfileById } = require("../config/profile");
 const RoleRequirement = require("../models/RoleRequirement");
 
 exports.getSkillGap = async (req, res) => {
@@ -6,7 +6,7 @@ exports.getSkillGap = async (req, res) => {
     const userId = req.userId;
 
     // 1. get user profile
-    const user = await User.findById(userId);
+    const user = await getProfileById(userId);
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
