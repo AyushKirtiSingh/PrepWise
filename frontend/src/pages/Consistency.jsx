@@ -1,15 +1,82 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import api from "../utils/api";
 
-const NC = ({ children, accent = "#00ffc8", style = {} }) => (
-  <div className="neon-card" style={{ "--accent": accent, padding: 24, ...style }}>{children}</div>
-);
+const HEAT_VARS = [
+  "var(--heat-0)",
+  "var(--heat-1)",
+  "var(--heat-2)",
+  "var(--heat-3)",
+  "var(--heat-4)",
+];
+
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_LABELS = [
+  { row: 1, label: "Mon" },
+  { row: 3, label: "Wed" },
+  { row: 5, label: "Fri" },
+];
+
+const formatDisplayDate = (dateStr) => {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+};
+
+const buildCalendarGrid = (heatmapDays = []) => {
+  if (!heatmapDays.length) return { weeks: [], monthMarkers: [] };
+
+  const firstDay = new Date(`${heatmapDays[0].date}T00:00:00Z`);
+  const leadingEmpty = firstDay.getUTCDay();
+
+  const padded = [
+    ...Array.from({ length: leadingEmpty }, () => null),
+    ...heatmapDays,
+  ];
+
+  const weeks = [];
+  for (let i = 0; i < padded.length; i += 7) {
+    const col = padded.slice(i, i + 7);
+    while (col.length < 7) col.push(null);
+    weeks.push(col);
+  }
+
+  const monthMarkers = [];
+  let lastMonthKey = "";
+  weeks.forEach((week, colIndex) => {
+    const firstValid = week.find((d) => d !== null);
+    if (!firstValid) return;
+
+    const firstOfMonth = week.find((d) => d && d.date.endsWith("-01"));
+    const targetDay = firstOfMonth || (colIndex === 0 ? firstValid : null);
+    if (!targetDay) return;
+
+    const monthKey = targetDay.date.slice(0, 7);
+    if (monthKey === lastMonthKey) return;
+
+    const lastMarker = monthMarkers[monthMarkers.length - 1];
+    if (lastMarker && colIndex - lastMarker.colIndex < 3) {
+      if (colIndex === 1) monthMarkers.pop();
+      else return;
+    }
+
+    const monthIdx = Number(targetDay.date.slice(5, 7)) - 1;
+    monthMarkers.push({ colIndex, label: MONTH_NAMES[monthIdx] });
+    lastMonthKey = monthKey;
+  });
+
+  return { weeks, monthMarkers };
+};
 
 const Consistency = () => {
   const [activity, setActivity] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [marking, setMarking] = useState(null);
+  const [hoveredDay, setHoveredDay] = useState(null);
 
   const fetchData = useCallback(async () => {
     try {
@@ -19,181 +86,393 @@ const Consistency = () => {
       ]);
       setActivity(actRes.data);
       setNotifications(notifRes.data.notifications || []);
-    } catch (err) { console.log(err); }
+    } catch (err) {
+      console.log(err);
+    }
     setLoading(false);
   }, []);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
 
   const markRead = async (id) => {
     setMarking(id);
     try {
       await api.patch(`/consistency/notifications/${id}/read`);
-      // update locally without refetch
-      setNotifications(prev =>
-        prev.map(n => n._id === id ? { ...n, isRead: true } : n)
+      setNotifications((prev) =>
+        prev.map((n) => (n._id === id ? { ...n, isRead: true } : n))
       );
-    } catch (err) { console.log(err); }
+    } catch (err) {
+      console.log(err);
+    }
     setMarking(null);
   };
 
   const markAllRead = async () => {
-    const unread = notifications.filter(n => !n.isRead);
+    const unread = notifications.filter((n) => !n.isRead);
     for (const n of unread) {
       try {
         await api.patch(`/consistency/notifications/${n._id}/read`);
-      } catch (e) { console.log(e); }
+      } catch (e) {
+        console.log(e);
+      }
     }
-    setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
   };
 
-  const notifStyle = (type) => ({
-    warning: { bg: "rgba(255,215,0,0.04)", border: "rgba(255,215,0,0.15)", color: "#ffd700" },
-    streak: { bg: "rgba(0,255,200,0.04)", border: "rgba(0,255,200,0.15)", color: "#00ffc8" },
-    achievement: { bg: "rgba(167,139,250,0.04)", border: "rgba(167,139,250,0.15)", color: "#a78bfa" },
-    reminder: { bg: "rgba(255,255,255,0.02)", border: "rgba(255,255,255,0.06)", color: "rgba(255,255,255,0.4)" },
-  }[type] || { bg: "rgba(255,255,255,0.02)", border: "rgba(255,255,255,0.06)", color: "rgba(255,255,255,0.4)" });
-
-  const heatmap = Array(28).fill(0).map((_, i) => {
-    const d = new Date(); d.setDate(d.getDate() - (27 - i));
-    const dateStr = d.toISOString().split("T")[0];
-    const log = activity?.last7Days?.find(l => l.date === dateStr);
-    return { date: dateStr, active: log?.isActive || false };
-  });
-
-  if (loading) return (
-    <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "60vh", position: "relative", zIndex: 10 }}>
-      <div style={{ textAlign: "center" }}>
-        <div style={{ width: 36, height: 36, border: "2px solid rgba(0,255,200,0.15)", borderTopColor: "#00ffc8", borderRadius: "50%", animation: "spin 0.8s linear infinite", margin: "0 auto 12px" }} />
-        <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-        <p className="mono" style={{ fontSize: 10, color: "rgba(0,255,200,0.3)", letterSpacing: 2 }}>LOADING...</p>
-      </div>
-    </div>
+  const { weeks, monthMarkers } = useMemo(
+    () => buildCalendarGrid(activity?.heatmap || []),
+    [activity]
   );
 
-  const unreadCount = notifications.filter(n => !n.isRead).length;
+  const notifStyle = (type) =>
+    ({
+      warning: { bg: "var(--warning-soft)", border: "var(--warning-border)", color: "var(--warning)" },
+      streak: { bg: "var(--accent-soft)", border: "var(--accent-border)", color: "var(--accent-text)" },
+      achievement: { bg: "var(--accent-soft)", border: "var(--accent-border)", color: "var(--accent-text)" },
+      reminder: { bg: "var(--bg-surface-2)", border: "var(--border)", color: "var(--text-secondary)" },
+    }[type] || {
+      bg: "var(--bg-surface-2)",
+      border: "var(--border)",
+      color: "var(--text-secondary)",
+    });
+
+  if (loading) {
+    return (
+      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "60vh" }}>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ width: 32, height: 32, border: "2px solid var(--border)", borderTopColor: "var(--accent)", borderRadius: "50%", animation: "spin 0.8s linear infinite", margin: "0 auto 12px" }} />
+          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>Loading consistency data...</p>
+        </div>
+      </div>
+    );
+  }
+
+  const totalActiveDays = activity?.totalActiveDays || 0;
+  const maxStreak = activity?.maxStreak ?? activity?.longestStreak ?? 0;
+  const currentStreak = activity?.currentStreak || 0;
+  const totalActionsPastYear = activity?.totalActionsPastYear || 0;
+  const recentActivity = activity?.recentActivity || [];
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  const CELL_SIZE = 13;
+  const CELL_GAP = 4;
+  const COL_WIDTH = CELL_SIZE + CELL_GAP;
+
+  const describeDay = (day) => {
+    if (!day) return "";
+    if (day.count === 0) return "No study activity";
+    const parts = [];
+    if (day.questions > 0) parts.push(`${day.questions} ${day.questions === 1 ? "question" : "questions"}`);
+    if (day.mockTests > 0) parts.push(`${day.mockTests} ${day.mockTests === 1 ? "mock test" : "mock tests"}`);
+    return `${day.count} ${day.count === 1 ? "action" : "actions"}${parts.length ? ` (${parts.join(", ")})` : ""}`;
+  };
 
   return (
-    <div className="page-enter" style={{ maxWidth: 960, margin: "0 auto", padding: "40px 40px", position: "relative", zIndex: 10 }}>
-      <div style={{ marginBottom: 40 }}>
-        <p className="mono" style={{ fontSize: 11, color: "rgba(0,255,200,0.4)", letterSpacing: 3, marginBottom: 10 }}>// BEHAVIOR MONITOR</p>
-        <h1 style={{ fontSize: 44, fontWeight: 700, letterSpacing: -1, color: "white", marginBottom: 6 }}>
-          Consistency <span className="neon-green neon-text">Tracker</span>
+    <div className="page-enter" style={{ maxWidth: 1120, margin: "0 auto", padding: "32px 24px 64px" }}>
+      {/* Header */}
+      <div style={{ marginBottom: 28 }}>
+        <p className="section-label" style={{ marginBottom: 6 }}>Study Habit &amp; Streaks</p>
+        <h1 style={{ fontSize: 30, fontWeight: 700, letterSpacing: -0.6, marginBottom: 6 }}>
+          Consistency Tracker
         </h1>
-        <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.2)", letterSpacing: 1 }}>
-          DAILY ACTIVITY MONITORING · STREAK TRACKING · ALERTS
+        <p style={{ fontSize: 14, color: "var(--text-secondary)" }}>
+          Permanent study log tracking solved practice questions and submitted mock tests.
         </p>
       </div>
 
-      {/* stat cards */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 16, marginBottom: 20 }}>
-        {[
-          { label: "CURRENT STREAK", value: `${activity?.currentStreak || 0}D`, accent: "#ff6b6b" },
-          { label: "LONGEST STREAK", value: `${activity?.longestStreak || 0}D`, accent: "#a78bfa" },
-          { label: "LAST ACTIVE", value: activity?.lastActiveDate || "N/A", accent: "#00ffc8" },
-        ].map(s => (
-          <NC key={s.label} accent={s.accent}>
-            <p className="game-label" style={{ marginBottom: 10 }}>{s.label}</p>
-            <p className="neon-text" style={{ fontSize: s.label === "LAST ACTIVE" ? 20 : 40, fontWeight: 700, letterSpacing: -1, color: s.accent, textShadow: `0 0 20px ${s.accent}60` }}>{s.value}</p>
-          </NC>
-        ))}
+      {/* Top stats */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16, marginBottom: 20 }}>
+        <div className="saas-card" style={{ padding: 22 }}>
+          <p className="section-label" style={{ marginBottom: 10 }}>Total Active Days</p>
+          <p className="tabular" style={{ fontSize: 36, fontWeight: 700, letterSpacing: -1, color: "var(--accent-text)", lineHeight: 1 }}>
+            {totalActiveDays}
+          </p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
+            All-time study days
+          </p>
+        </div>
+
+        <div className="saas-card" style={{ padding: 22 }}>
+          <p className="section-label" style={{ marginBottom: 10 }}>Max Streak</p>
+          <p className="tabular" style={{ fontSize: 36, fontWeight: 700, letterSpacing: -1, color: "var(--text-primary)", lineHeight: 1 }}>
+            {maxStreak}
+            <span style={{ fontSize: 15, fontWeight: 500, color: "var(--text-muted)", marginLeft: 6 }}>
+              {maxStreak === 1 ? "day" : "days"}
+            </span>
+          </p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
+            Longest consecutive run
+          </p>
+        </div>
+
+        <div className="saas-card" style={{ padding: 22 }}>
+          <p className="section-label" style={{ marginBottom: 10 }}>Current Streak</p>
+          <p className="tabular" style={{ fontSize: 36, fontWeight: 700, letterSpacing: -1, color: currentStreak > 0 ? "var(--accent-text)" : "var(--text-primary)", lineHeight: 1 }}>
+            {currentStreak}
+            <span style={{ fontSize: 15, fontWeight: 500, color: "var(--text-muted)", marginLeft: 6 }}>
+              {currentStreak === 1 ? "day" : "days"}
+            </span>
+          </p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
+            {currentStreak > 0 ? "Active streak — keep going" : "Solve a question to start"}
+          </p>
+        </div>
       </div>
 
-      {/* heatmap */}
-      <NC accent="#00ffc8" style={{ marginBottom: 16 }}>
-        <p className="game-label" style={{ marginBottom: 16 }}>// ACTIVITY HEATMAP — LAST 28 DAYS</p>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(28,1fr)", gap: 4, marginBottom: 14 }}>
-          {heatmap.map((d, i) => (
-            <div key={i} title={`${d.date}: ${d.active ? "Active" : "Inactive"}`} style={{
-              height: 22, borderRadius: 3,
-              background: d.active ? "#00ffc8" : "rgba(255,255,255,0.04)",
-              boxShadow: d.active ? "0 0 8px rgba(0,255,200,0.4)" : "none",
-              transition: "all 0.2s", cursor: "pointer",
-            }}
-              onMouseEnter={e => { if (!d.active) e.target.style.background = "rgba(255,255,255,0.08)"; }}
-              onMouseLeave={e => { if (!d.active) e.target.style.background = "rgba(255,255,255,0.04)"; }}
-            />
-          ))}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <div style={{ width: 12, height: 12, borderRadius: 2, background: "rgba(255,255,255,0.04)" }} />
-            <p className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.25)", letterSpacing: 1 }}>INACTIVE</p>
+      {/* 365-day Calendar Heatmap */}
+      <div className="saas-card" style={{ padding: 24, marginBottom: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 18 }}>
+          <div>
+            <p className="section-label" style={{ marginBottom: 4 }}>365-Day Activity Heatmap</p>
+            <p style={{ fontSize: 15, fontWeight: 600 }}>
+              <span style={{ color: "var(--accent-text)" }} className="tabular">{totalActionsPastYear}</span>{" "}
+              {totalActionsPastYear === 1 ? "study action" : "study actions"} in the past year
+            </p>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <div style={{ width: 12, height: 12, borderRadius: 2, background: "#00ffc8", boxShadow: "0 0 6px rgba(0,255,200,0.4)" }} />
-            <p className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.25)", letterSpacing: 1 }}>ACTIVE</p>
-          </div>
-        </div>
-      </NC>
 
-      {/* recent activity */}
-      <NC accent="#a78bfa" style={{ marginBottom: 16 }}>
-        <p className="game-label" style={{ marginBottom: 16 }}>// RECENT ACTIVITY LOG</p>
-        {!activity?.last7Days?.length ? (
-          <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.15)", letterSpacing: 1 }}>
-            NO ACTIVITY YET — SOLVE QUESTIONS OR TAKE A TEST TO START
+          <div style={{ minHeight: 20, fontSize: 13, color: hoveredDay ? "var(--text-primary)" : "var(--text-muted)", fontWeight: hoveredDay ? 500 : 400 }}>
+            {hoveredDay
+              ? `${formatDisplayDate(hoveredDay.date)} · ${describeDay(hoveredDay)}`
+              : "Hover over a day for details"}
+          </div>
+        </div>
+
+        <div style={{ overflowX: "auto", paddingBottom: 6 }}>
+          <div style={{ display: "inline-block", minWidth: weeks.length * COL_WIDTH + 40 }}>
+            {/* Month labels */}
+            <div style={{ position: "relative", height: 18, marginLeft: 36, marginBottom: 6 }}>
+              {monthMarkers.map((m) => (
+                <span
+                  key={`${m.label}-${m.colIndex}`}
+                  style={{
+                    position: "absolute",
+                    left: m.colIndex * COL_WIDTH,
+                    fontSize: 11,
+                    color: "var(--text-muted)",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {m.label}
+                </span>
+              ))}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "flex-start" }}>
+              {/* Weekday labels */}
+              <div style={{ position: "relative", width: 32, height: 7 * CELL_SIZE + 6 * CELL_GAP, marginRight: 4, flexShrink: 0 }}>
+                {DAY_LABELS.map((dl) => (
+                  <span
+                    key={dl.label}
+                    style={{
+                      position: "absolute",
+                      top: dl.row * COL_WIDTH,
+                      fontSize: 10,
+                      color: "var(--text-muted)",
+                      lineHeight: `${CELL_SIZE}px`,
+                    }}
+                  >
+                    {dl.label}
+                  </span>
+                ))}
+              </div>
+
+              {/* Calendar grid columns */}
+              <div style={{ display: "flex", gap: CELL_GAP }}>
+                {weeks.map((week, wIdx) => (
+                  <div key={wIdx} style={{ display: "flex", flexDirection: "column", gap: CELL_GAP }}>
+                    {week.map((day, dIdx) => {
+                      if (!day) {
+                        return (
+                          <div
+                            key={`empty-${wIdx}-${dIdx}`}
+                            style={{ width: CELL_SIZE, height: CELL_SIZE, borderRadius: 3 }}
+                          />
+                        );
+                      }
+
+                      const level = day.level || 0;
+                      const isHovered = hoveredDay?.date === day.date;
+
+                      return (
+                        <div
+                          key={day.date}
+                          onMouseEnter={() => setHoveredDay(day)}
+                          onMouseLeave={() => setHoveredDay(null)}
+                          aria-label={`${formatDisplayDate(day.date)}: ${describeDay(day)}`}
+                          style={{
+                            width: CELL_SIZE,
+                            height: CELL_SIZE,
+                            borderRadius: 3,
+                            background: HEAT_VARS[level],
+                            border: isHovered ? "1px solid var(--text-primary)" : "1px solid transparent",
+                            cursor: "pointer",
+                            transition: "transform 0.12s ease, border-color 0.12s ease",
+                            transform: isHovered ? "scale(1.16)" : "scale(1)",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Legend */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginTop: 14 }}>
+          <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            Each square represents one day; intensity reflects total study actions.
+          </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            <span style={{ fontSize: 11, color: "var(--text-muted)", marginRight: 2 }}>Less</span>
+            {HEAT_VARS.map((color, idx) => (
+              <div
+                key={idx}
+                style={{
+                  width: 11,
+                  height: 11,
+                  borderRadius: 3,
+                  background: color,
+                }}
+              />
+            ))}
+            <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 2 }}>More</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Recent Activity */}
+      <div className="saas-card" style={{ padding: 24, marginBottom: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <p className="section-label">Recent Activity</p>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Last 7 days</span>
+        </div>
+
+        {recentActivity.length === 0 ? (
+          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            No study activity in the last 7 days. Solve a question or submit a mock test to log activity.
           </p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {activity.last7Days.map((log, i) => (
-              <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 14, padding: "12px 16px", background: "rgba(255,255,255,0.02)", borderRadius: 4, border: "1px solid rgba(255,255,255,0.04)" }}>
-                <div style={{ width: 8, height: 8, borderRadius: "50%", background: log.isActive ? "#00ffc8" : "#ff6b6b", boxShadow: log.isActive ? "0 0 6px #00ffc8" : "none", marginTop: 4, flexShrink: 0 }} />
-                <div style={{ flex: 1 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                    <span className="mono" style={{ fontSize: 12, color: "white", letterSpacing: 1 }}>{log.date}</span>
-                    <span className="mono" style={{ fontSize: 11, color: "#ff6b6b" }}>🔥 {log.streak} DAY STREAK</span>
+            {recentActivity.map((item) => {
+              const isMock = item.type === "mock_test";
+              const dotColor = isMock
+                ? "var(--warning)"
+                : item.status === "correct"
+                  ? "var(--accent)"
+                  : "var(--danger)";
+
+              return (
+                <div
+                  key={item.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 16,
+                    padding: "11px 14px",
+                    background: "var(--bg-surface-2)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 8,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, flex: 1 }}>
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        background: dotColor,
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span
+                      className={isMock ? "badge-warning" : "badge-accent"}
+                      style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}
+                    >
+                      {isMock ? "Mock Test" : "Practice"}
+                    </span>
+                    <p
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 500,
+                        color: "var(--text-primary)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {item.description}
+                    </p>
                   </div>
-                  {log.activitiesDone.length > 0 ? (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                      {log.activitiesDone.map((a, j) => (
-                        <span key={j} className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)", padding: "2px 8px", borderRadius: 2, letterSpacing: 0.5 }}>{a}</span>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.2)", letterSpacing: 0.5 }}>NO ACTIVITIES LOGGED</p>
-                  )}
+
+                  <span style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap", flexShrink: 0 }}>
+                    {item.relativeTime}
+                  </span>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
-      </NC>
+      </div>
 
-      {/* notifications */}
-      <NC accent="#ffd700">
+      {/* Notifications */}
+      <div className="saas-card" style={{ padding: 24 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-          <p className="game-label">// NOTIFICATIONS</p>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <p className="section-label">Notifications</p>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {unreadCount > 0 && (
               <>
-                <span className="tag-neon-gold" style={{ fontSize: 10, padding: "3px 10px", borderRadius: 2, letterSpacing: 1 }}>
-                  {unreadCount} UNREAD
+                <span className="badge-warning" style={{ padding: "3px 10px" }}>
+                  {unreadCount} unread
                 </span>
-                <button onClick={markAllRead} className="btn-neon" style={{ fontSize: 10, padding: "4px 12px", borderRadius: 2, letterSpacing: 1 }}>
-                  MARK ALL READ
+                <button onClick={markAllRead} className="btn-secondary" style={{ fontSize: 12, padding: "5px 12px" }}>
+                  Mark all read
                 </button>
               </>
             )}
           </div>
         </div>
         {notifications.length === 0 ? (
-          <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.15)", letterSpacing: 1 }}>NO NOTIFICATIONS YET</p>
+          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>No notifications yet.</p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {notifications.map(n => {
+            {notifications.map((n) => {
               const s = notifStyle(n.type);
               return (
-                <div key={n._id} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: "12px 16px", background: s.bg, border: `1px solid ${s.border}`, borderRadius: 4, opacity: n.isRead ? 0.4 : 1, transition: "opacity 0.3s" }}>
+                <div
+                  key={n._id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    padding: "12px 14px",
+                    background: s.bg,
+                    border: `1px solid ${s.border}`,
+                    borderRadius: 8,
+                    opacity: n.isRead ? 0.55 : 1,
+                    transition: "opacity 0.2s",
+                  }}
+                >
                   <div style={{ flex: 1 }}>
-                    <p className="mono" style={{ fontSize: 12, color: s.color, marginBottom: 4, letterSpacing: 0.5 }}>{n.message.toUpperCase()}</p>
-                    <p className="mono" style={{ fontSize: 10, color: "rgba(255,255,255,0.2)", letterSpacing: 1 }}>
-                      {new Date(n.createdAt).toLocaleDateString().toUpperCase()}
+                    <p style={{ fontSize: 13, fontWeight: 500, color: s.color, marginBottom: 4 }}>
+                      {n.message}
+                    </p>
+                    <p style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {new Date(n.createdAt).toLocaleDateString()}
                     </p>
                   </div>
                   {!n.isRead && (
-                    <button onClick={() => markRead(n._id)} disabled={marking === n._id} className="btn-neon" style={{ fontSize: 9, padding: "4px 10px", borderRadius: 2, letterSpacing: 1, flexShrink: 0, marginLeft: 12, opacity: marking === n._id ? 0.5 : 1 }}>
-                      {marking === n._id ? "..." : "READ"}
+                    <button
+                      onClick={() => markRead(n._id)}
+                      disabled={marking === n._id}
+                      className="btn-secondary"
+                      style={{ fontSize: 11, padding: "4px 10px", flexShrink: 0, marginLeft: 12 }}
+                    >
+                      {marking === n._id ? "..." : "Mark read"}
                     </button>
                   )}
                 </div>
@@ -201,7 +480,7 @@ const Consistency = () => {
             })}
           </div>
         )}
-      </NC>
+      </div>
     </div>
   );
 };
