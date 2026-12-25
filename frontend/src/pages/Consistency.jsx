@@ -75,6 +75,7 @@ const Consistency = () => {
   const [activity, setActivity] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [marking, setMarking] = useState(null);
   const [hoveredDay, setHoveredDay] = useState(null);
 
@@ -86,8 +87,13 @@ const Consistency = () => {
       ]);
       setActivity(actRes.data);
       setNotifications(notifRes.data.notifications || []);
+      setLoadError("");
     } catch (err) {
       console.log(err);
+      setLoadError(
+        err.response?.data?.message ||
+          "Failed to load consistency data. Make sure the latest PrepWise backend is deployed."
+      );
     }
     setLoading(false);
   }, []);
@@ -181,6 +187,28 @@ const Consistency = () => {
           Permanent study log tracking solved practice questions and submitted mock tests.
         </p>
       </div>
+
+      {loadError && (
+        <div
+          style={{
+            background: "var(--danger-soft)",
+            border: "1px solid var(--danger-border)",
+            borderRadius: 8,
+            padding: "12px 16px",
+            marginBottom: 18,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <p style={{ fontSize: 13, color: "var(--danger)" }}>{loadError}</p>
+          <button onClick={fetchData} className="btn-secondary" style={{ fontSize: 12, padding: "5px 12px" }}>
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Top stats */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16, marginBottom: 20 }}>

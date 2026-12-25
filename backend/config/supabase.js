@@ -1,5 +1,18 @@
 const { createClient } = require("@supabase/supabase-js");
 
+const requiredEnvVars = [
+  "SUPABASE_URL",
+  "SUPABASE_ANON_KEY",
+  "SUPABASE_SERVICE_KEY",
+];
+
+const missingEnvVars = requiredEnvVars.filter((name) => !process.env[name]);
+if (missingEnvVars.length > 0) {
+  throw new Error(
+    `Missing required Supabase environment variable(s): ${missingEnvVars.join(", ")}. Set them in backend/.env (local) or your Render backend Environment settings.`
+  );
+}
+
 const serverAuthOptions = {
   auth: {
     autoRefreshToken: false,

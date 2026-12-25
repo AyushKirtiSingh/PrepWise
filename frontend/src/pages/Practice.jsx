@@ -35,6 +35,7 @@ const Practice = () => {
   const [records, setRecords] = useState(null);
   const [topicAnalysis, setTopicAnalysis] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   const [sectionFilter, setSectionFilter] = useState(searchParams.get("topic") || "all");
   const [typeFilter, setTypeFilter] = useState(searchParams.get("type") || "all");
@@ -78,8 +79,15 @@ const Practice = () => {
       setRecords(recRes.data);
       setTopicAnalysis(topRes.data.topicAnalysis || []);
       setNextUnsolvedId(curRes.data.nextUnsolvedId || null);
+      setLoadError("");
     } catch (e) {
       console.log(e);
+      setLoadError(
+        e.response?.data?.message ||
+          (e.response?.status === 404
+            ? "Practice API endpoint not found. Make sure the latest PrepWise backend is deployed."
+            : "Failed to load Practice Arena data.")
+      );
     }
     if (reqId === overviewReqRef.current) {
       setLoading(false);
@@ -900,6 +908,28 @@ const Practice = () => {
           {questionLoading ? "Loading..." : "Start Practice (Unsolved) →"}
         </button>
       </div>
+
+      {loadError && (
+        <div
+          style={{
+            background: "var(--danger-soft)",
+            border: "1px solid var(--danger-border)",
+            borderRadius: 8,
+            padding: "12px 16px",
+            marginBottom: 16,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <p style={{ fontSize: 13, color: "var(--danger)" }}>{loadError}</p>
+          <button onClick={fetchOverview} className="btn-secondary" style={{ fontSize: 12, padding: "5px 12px" }}>
+            Retry
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div style={{ background: "var(--warning-soft)", border: "1px solid var(--warning-border)", borderRadius: 8, padding: "10px 14px", marginBottom: 16 }}>
