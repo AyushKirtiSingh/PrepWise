@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <defs>
+    <radialGradient id="pw-bg" cx="28%" cy="22%" r="85%">
+      <stop offset="0%" stop-color="#0b2420" />
+      <stop offset="55%" stop-color="#050b0b" />
+      <stop offset="100%" stop-color="#000000" />
+    </radialGradient>
+    <linearGradient id="pw-border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00ffc8" />
+      <stop offset="60%" stop-color="#00b894" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="pw-mark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00ffc8" />
+      <stop offset="100%" stop-color="#00d8a8" />
+    </linearGradient>
+    <filter id="pw-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="1.8" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Dark obsidian rounded square base -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#pw-bg)" stroke="url(#pw-border)" stroke-width="2.5" />
+
+  <!-- Crisp geometric PrepWise "P" monogram -->
+  <g filter="url(#pw-glow)">
+    <path
+      d="M19 47V17h15.5c5.8 0 10 3.7 10 9.6s-4.2 9.6-10 9.6H26.5V47H19zm7.5-17.2h7c2.4 0 3.9-1.2 3.9-3.2s-1.5-3.2-3.9-3.2h-7v6.4z"
+      fill="url(#pw-mark)"
+    />
+  </g>
+
+  <!-- Secondary terminal-dot / cursor accent -->
+  <rect x="35" y="40.5" width="11" height="6.5" rx="1.5" fill="#a78bfa" />
+</svg>
