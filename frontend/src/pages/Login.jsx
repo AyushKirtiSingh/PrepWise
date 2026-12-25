@@ -1,92 +1,332 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { ThemeToggleButton } from "../components/Navbar";
 import api from "../utils/api";
-import ParticleBackground from "../components/ParticleBackground";
-import BackgroundOrbs from "../components/BackgroundOrbs";
 
 const Login = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
   const [form, setForm] = useState({ email: "", password: "" });
+  const [fieldsUnlocked, setFieldsUnlocked] = useState({ email: false, password: false });
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [resending, setResending] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  // Ensure credentials start completely empty on every visit to /login
+  useEffect(() => {
+    setForm({ email: "", password: "" });
+    setFieldsUnlocked({ email: false, password: false });
+  }, []);
+
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (!hash) return;
+
+    const params = new URLSearchParams(hash.slice(1));
+    const errorCode = params.get("error_code");
+    const errorDescription = params.get("error_description");
+    const accessToken = params.get("access_token");
+
+    if (errorCode || errorDescription) {
+      if (errorCode === "otp_expired") {
+        setError(
+          "This verification link is invalid, expired, or already used. If you already verified, just log in below — otherwise enter your email and resend."
+        );
+        setNeedsVerification(true);
+      } else {
+        setError(errorDescription?.replace(/\+/g, " ") || "Verification failed.");
+      }
+      window.history.replaceState(null, "", window.location.pathname);
+    } else if (accessToken) {
+      setInfo("Email verified successfully! You can now log in.");
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setLoading(true); setError("");
+    if (!form.email.trim() || !form.password) {
+      setError("Please enter your email and password.");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setInfo("");
+    setNeedsVerification(false);
     try {
       const res = await api.post("/auth/login", form);
       login(res.data.user, res.data.token);
       navigate("/dashboard");
-    } catch (err) { setError(err.response?.data?.message || "Login failed"); }
+    } catch (err) {
+      setError(err.response?.data?.message || "Login failed");
+      if (err.response?.data?.needsVerification) {
+        setNeedsVerification(true);
+      }
+    }
     setLoading(false);
   };
 
-  return (
-    <div style={{ minHeight: "100vh", background: "#000", display: "flex", position: "relative" }}>
-      <BackgroundOrbs /><ParticleBackground />
+  const handleResendVerification = async () => {
+    if (!form.email) {
+      setError("Please enter your email address above first.");
+      return;
+    }
+    setResending(true);
+    setError("");
+    setInfo("");
+    try {
+      const res = await api.post("/auth/resend-verification", { email: form.email });
+      setInfo(res.data.message);
+      setNeedsVerification(false);
+    } catch (err) {
+      setError(err.response?.data?.message || "Failed to resend verification email");
+    }
+    setResending(false);
+  };
 
-      {/* left */}
-      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 60, position: "relative", zIndex: 10 }}>
-        <div className="page-enter" style={{ width: "100%", maxWidth: 400 }}>
-          <div style={{ marginBottom: 48 }}>
-            <p className="mono neon-green neon-text" style={{ fontSize: 13, letterSpacing: 4, textTransform: "uppercase", marginBottom: 20 }}>// PrepWise</p>
-            <h1 style={{ fontSize: 56, fontWeight: 700, letterSpacing: -2, lineHeight: 1, color: "white", marginBottom: 12 }}>
-              Welcome<br /><span className="neon-green neon-text">Back</span>
+  const highlights = [
+    {
+      title: "Role-Specific Tracks",
+      desc: "Dedicated curricula and mock schedules for Software Engineer and Data Analyst roles.",
+    },
+    {
+      title: "Phase-Wise Roadmap",
+      desc: "Self-paced learning phases tailored to your timeline, current level, and target goal.",
+    },
+    {
+      title: "Company Mock Tests",
+      desc: "Timed weekly assessments with detailed explanations and accuracy analytics.",
+    },
+    {
+      title: "Consistency Tracker",
+      desc: "1-year activity heatmap, streak tracking, and 7-day study history.",
+    },
+  ];
+
+  return (
+    <div
+      style={{
+        minHeight: "100vh",
+        background: "var(--bg-app)",
+        color: "var(--text-primary)",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      {/* Top Bar */}
+      <header
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "16px 28px",
+          borderBottom: "1px solid var(--border)",
+          background: "var(--bg-surface)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 7,
+              background: "var(--accent)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "#ffffff",
+              fontWeight: 700,
+              fontSize: 14,
+            }}
+          >
+            P
+          </div>
+          <span style={{ fontSize: 16, fontWeight: 700, letterSpacing: -0.3 }}>PrepWise</span>
+        </div>
+        <ThemeToggleButton />
+      </header>
+
+      {/* Main Content */}
+      <div
+        style={{
+          flex: 1,
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+          maxWidth: 1060,
+          width: "100%",
+          margin: "0 auto",
+          padding: "48px 24px",
+          gap: 40,
+          alignItems: "center",
+        }}
+      >
+        {/* Left: Login Card */}
+        <div className="page-enter saas-card" style={{ padding: 36, maxWidth: 440, width: "100%", justifySelf: "center" }}>
+          <div style={{ marginBottom: 28 }}>
+            <h1 style={{ fontSize: 28, fontWeight: 700, letterSpacing: -0.6, marginBottom: 6 }}>
+              Welcome back
             </h1>
-            <p className="mono" style={{ fontSize: 12, color: "rgba(255,255,255,0.25)", letterSpacing: 1 }}>LOGIN TO CONTINUE YOUR MISSION</p>
+            <p style={{ fontSize: 14, color: "var(--text-secondary)" }}>
+              Sign in to your PrepWise workspace to continue preparing.
+            </p>
           </div>
 
-          {error && (
-            <div style={{ background: "rgba(255,107,107,0.06)", border: "1px solid rgba(255,107,107,0.2)", borderRadius: 4, padding: "12px 16px", marginBottom: 20 }}>
-              <p className="mono" style={{ color: "#ff6b6b", fontSize: 12, letterSpacing: 0.5 }}>{error}</p>
+          {info && (
+            <div
+              style={{
+                background: "var(--success-soft)",
+                border: "1px solid var(--success-border)",
+                borderRadius: 8,
+                padding: "10px 14px",
+                marginBottom: 18,
+              }}
+            >
+              <p style={{ color: "var(--accent-text)", fontSize: 13 }}>{info}</p>
             </div>
           )}
 
-          <form onSubmit={handleSubmit}>
+          {error && (
+            <div
+              style={{
+                background: "var(--danger-soft)",
+                border: "1px solid var(--danger-border)",
+                borderRadius: 8,
+                padding: "10px 14px",
+                marginBottom: 18,
+              }}
+            >
+              <p style={{ color: "var(--danger)", fontSize: 13 }}>{error}</p>
+              {needsVerification && (
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={resending}
+                  className="btn-secondary"
+                  style={{ marginTop: 10, fontSize: 12, padding: "6px 12px" }}
+                >
+                  {resending ? "Sending..." : "Resend verification email"}
+                </button>
+              )}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} autoComplete="off">
             {[
-              { label: "EMAIL", name: "email", type: "email", placeholder: "user@example.com" },
-              { label: "PASSWORD", name: "password", type: "password", placeholder: "••••••••" },
-            ].map(f => (
-              <div key={f.name} style={{ marginBottom: 20 }}>
-                <label className="game-label" style={{ display: "block", marginBottom: 8 }}>{f.label}</label>
-                <input className="input-neon" type={f.type} name={f.name} placeholder={f.placeholder}
-                  value={form[f.name]} onChange={e => setForm({ ...form, [e.target.name]: e.target.value })} required />
+              {
+                label: "Email",
+                key: "email",
+                inputName: "prepwise_login_email",
+                type: "email",
+                placeholder: "you@example.com",
+                autoComplete: "off",
+              },
+              {
+                label: "Password",
+                key: "password",
+                inputName: "prepwise_login_password",
+                type: "password",
+                placeholder: "••••••••",
+                autoComplete: "new-password",
+              },
+            ].map((f) => (
+              <div key={f.key} style={{ marginBottom: 18 }}>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 13,
+                    fontWeight: 500,
+                    color: "var(--text-secondary)",
+                    marginBottom: 6,
+                  }}
+                >
+                  {f.label}
+                </label>
+                <input
+                  className="input-saas"
+                  type={f.type}
+                  name={f.inputName}
+                  autoComplete={f.autoComplete}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
+                  readOnly={!fieldsUnlocked[f.key]}
+                  onFocus={() =>
+                    setFieldsUnlocked((prev) =>
+                      prev[f.key] ? prev : { ...prev, [f.key]: true }
+                    )
+                  }
+                  onMouseDown={() =>
+                    setFieldsUnlocked((prev) =>
+                      prev[f.key] ? prev : { ...prev, [f.key]: true }
+                    )
+                  }
+                  onTouchStart={() =>
+                    setFieldsUnlocked((prev) =>
+                      prev[f.key] ? prev : { ...prev, [f.key]: true }
+                    )
+                  }
+                  placeholder={f.placeholder}
+                  value={form[f.key]}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, [f.key]: e.target.value }))
+                  }
+                  required
+                />
               </div>
             ))}
-            <button className="btn-neon" type="submit" disabled={loading} style={{ width: "100%", padding: 14, borderRadius: 4, fontSize: 15, letterSpacing: 2, marginTop: 8 }}>
-              {loading ? "AUTHENTICATING..." : "LOGIN →"}
+            <button
+              className="btn-primary"
+              type="submit"
+              disabled={loading}
+              style={{ width: "100%", padding: "11px 16px", fontSize: 14, marginTop: 4 }}
+            >
+              {loading ? "Signing in..." : "Sign in"}
             </button>
           </form>
 
-          <p className="mono" style={{ textAlign: "center", marginTop: 24, fontSize: 11, color: "rgba(255,255,255,0.2)", letterSpacing: 1 }}>
-            NO ACCOUNT?{" "}
-            <Link to="/register" style={{ color: "#00ffc8", textDecoration: "none" }}>REGISTER</Link>
+          <p style={{ textAlign: "center", marginTop: 22, fontSize: 13, color: "var(--text-secondary)" }}>
+            Don&apos;t have an account?{" "}
+            <Link to="/register" style={{ color: "var(--accent-text)", fontWeight: 600, textDecoration: "none" }}>
+              Create one
+            </Link>
           </p>
         </div>
-      </div>
 
-      {/* right */}
-      <div style={{ flex: 1, borderLeft: "1px solid rgba(0,255,200,0.06)", display: "flex", alignItems: "center", justifyContent: "center", padding: 60, position: "relative", zIndex: 10 }}>
-        <div style={{ maxWidth: 360 }}>
-          <p className="game-label" style={{ color: "rgba(0,255,200,0.4)", marginBottom: 32 }}>// SYSTEM CAPABILITIES</p>
-          {[
-            { icon: "◆", color: "#00ffc8", title: "Smart Eligibility Engine", desc: "Know exactly if you qualify before applying to any company" },
-            { icon: "◈", color: "#a78bfa", title: "Adaptive Roadmap", desc: "Day-wise plan built around your exact skill gaps and level" },
-            { icon: "◉", color: "#ffd700", title: "Company Mock Tests", desc: "Google, Amazon, Microsoft patterns with real DSA problems" },
-            { icon: "◎", color: "#ff6b6b", title: "Consistency Tracker", desc: "Streaks, heatmaps and alerts to keep you disciplined" },
-          ].map((f, i) => (
-            <div key={i} className="neon-card" style={{ "--accent": f.color, padding: "18px 20px", marginBottom: 12, display: "flex", gap: 16, alignItems: "flex-start" }}>
-              <div style={{ width: 36, height: 36, borderRadius: 4, border: `1px solid ${f.color}30`, background: `${f.color}08`, display: "flex", alignItems: "center", justifyContent: "center", color: f.color, fontSize: 16, flexShrink: 0 }}>
-                {f.icon}
+        {/* Right: Platform Overview */}
+        <div style={{ maxWidth: 440, justifySelf: "center", width: "100%" }}>
+          <p className="section-label" style={{ marginBottom: 14 }}>
+            Structured Interview Preparation
+          </p>
+          <h2 style={{ fontSize: 24, fontWeight: 700, letterSpacing: -0.5, marginBottom: 20 }}>
+            Everything you need in one workspace
+          </h2>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {highlights.map((item) => (
+              <div
+                key={item.title}
+                className="saas-card"
+                style={{ padding: "16px 18px", display: "flex", gap: 14, alignItems: "flex-start" }}
+              >
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    background: "var(--accent)",
+                    marginTop: 6,
+                    flexShrink: 0,
+                  }}
+                />
+                <div>
+                  <p style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>{item.title}</p>
+                  <p style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>{item.desc}</p>
+                </div>
               </div>
-              <div>
-                <p style={{ fontSize: 15, fontWeight: 700, color: "white", letterSpacing: 0.3, marginBottom: 4 }}>{f.title}</p>
-                <p className="mono" style={{ fontSize: 11, color: "rgba(255,255,255,0.25)", lineHeight: 1.6 }}>{f.desc}</p>
-              </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </div>
     </div>
