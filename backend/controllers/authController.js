@@ -1,110 +1,95 @@
-const User = require("../models/User");
-const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
+const { supabase, supabaseAdmin } = require("../config/supabase");
 
-// ─── REGISTER ───────────────────────────────────────
+// ─── REGISTER ─────────────────────────────────────────
 exports.register = async (req, res) => {
   try {
-    const {
-      name,
+    const { name, email, password, degree, background, skills, careerGoal, targetCompany, targetRole } = req.body;
+
+    // Step 1 — sign up via the anon client so Supabase actually sends the confirmation email
+    const { data: authData, error: authError } = await supabase.auth.signUp({
       email,
       password,
-      degree,
-      background,
-      skills,
-      careerGoal,
-      targetCompany,
-      targetRole,
-    } = req.body;
-
-    // 1. check if user already exists
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.status(400).json({ message: "Email already registered" });
-    }
-
-    // 2. hash the password before saving
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // 3. create new user
-    const user = await User.create({
-      name,
-      email,
-      password: hashedPassword,
-      degree,
-      background,
-      skills,
-      careerGoal,
-      targetCompany,
-      targetRole,
+      options: {
+        emailRedirectTo: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
+      },
     });
 
-    // 4. generate JWT token
-    const token = jwt.sign(
-      { userId: user._id },
-      process.env.JWT_SECRET || "default_secret",
-      { expiresIn: "7d" }
-    );
+    if (authError) {
+      return res.status(authError.status || 400).json({ message: authError.message });
+    }
 
-    // 5. send response
+    // With email confirmation enabled, an already-registered email returns an empty identities array
+    if (!authData.user || (Array.isArray(authData.user.identities) && authData.user.identities.length === 0)) {
+      return res.status(400).json({ message: "An account with this email already exists" });
+    }
+
+    // Step 2 — create the matching profile row, linked by the same id
+    const { error: profileError } = await supabaseAdmin
+      .from("profiles")
+      .insert({
+        id: authData.user.id, // same UUID as the auth user — this is the link
+        name,
+        degree,
+        background,
+        skills: Array.isArray(skills) ? skills : [],
+        career_goal: careerGoal,
+        target_company: targetCompany,
+        target_role: targetRole,
+      });
+
+    if (profileError) {
+      // if the profile fails, roll back the auth user so we don't leave an orphaned account
+      await supabaseAdmin.auth.admin.deleteUser(authData.user.id);
+      return res.status(500).json({ message: "Failed to create profile", error: profileError.message });
+    }
+
     res.status(201).json({
-      message: "Account created successfully",
-      token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        degree: user.degree,
-        background: user.background,
-        skills: user.skills,
-        careerGoal: user.careerGoal,
-        targetCompany: user.targetCompany,
-        targetRole: user.targetRole,
-      },
+      message: "Account created! Please check your email to verify your account before logging in.",
+      email,
     });
   } catch (error) {
     res.status(500).json({ message: "Server error", error: error.message });
   }
 };
 
-// ─── LOGIN ───────────────────────────────────────────
+// ─── LOGIN ────────────────────────────────────────────
 exports.login = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    // 1. check if user exists
-    const user = await User.findOne({ email });
-    if (!user) {
-      return res.status(404).json({ message: "No account found with this email" });
+    // Supabase checks the password against its own store and issues a session token
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+
+    if (error) {
+      if (error.message.includes("Email not confirmed")) {
+        return res.status(401).json({
+          message: "Please verify your email first. Check your inbox.",
+          needsVerification: true,
+        });
+      }
+      return res.status(400).json({ message: "Invalid email or password" });
     }
 
-    // 2. compare entered password with hashed password in DB
-    const isPasswordCorrect = await bcrypt.compare(password, user.password);
-    if (!isPasswordCorrect) {
-      return res.status(400).json({ message: "Incorrect password" });
-    }
+    // fetch the app-specific profile data to send back alongside auth info
+    const { data: profile } = await supabaseAdmin
+      .from("profiles")
+      .select("*")
+      .eq("id", data.user.id)
+      .single();
 
-    // 3. generate JWT token
-    const token = jwt.sign(
-      { userId: user._id },
-      process.env.JWT_SECRET || "default_secret",
-      { expiresIn: "7d" }
-    );
-
-    // 4. send response
     res.status(200).json({
       message: "Login successful",
-      token,
+      token: data.session.access_token, // this replaces your old jwt.sign() output
       user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        degree: user.degree,
-        background: user.background,
-        skills: user.skills,
-        careerGoal: user.careerGoal,
-        targetCompany: user.targetCompany,
-        targetRole: user.targetRole,
+        id: data.user.id,
+        email: data.user.email,
+        name: profile?.name,
+        degree: profile?.degree,
+        background: profile?.background,
+        skills: profile?.skills,
+        careerGoal: profile?.career_goal,
+        targetCompany: profile?.target_company,
+        targetRole: profile?.target_role,
       },
     });
   } catch (error) {
@@ -112,16 +97,61 @@ exports.login = async (req, res) => {
   }
 };
 
-// ─── GET LOGGED IN USER PROFILE ──────────────────────
-exports.getProfile = async (req, res) => {
+// ─── RESEND VERIFICATION ──────────────────────────────
+exports.resendVerification = async (req, res) => {
   try {
-    const user = await User.findById(req.userId).select("-password");
-
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
+    const { email } = req.body;
+    if (!email) {
+      return res.status(400).json({ message: "Email is required" });
     }
 
-    res.status(200).json({ user });
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email,
+      options: {
+        emailRedirectTo: `${process.env.FRONTEND_URL || "http://localhost:3000"}/login`,
+      },
+    });
+
+    if (error) {
+      return res.status(error.status || 400).json({ message: error.message });
+    }
+
+    res.status(200).json({
+      message: "Verification email sent! Please open the latest email and click the link.",
+    });
+  } catch (error) {
+    res.status(500).json({ message: "Server error", error: error.message });
+  }
+};
+
+// ─── GET PROFILE ──────────────────────────────────────
+exports.getProfile = async (req, res) => {
+  try {
+    // req.userId comes from authMiddleware — same pattern as before, unchanged
+    const { data: profile, error } = await supabaseAdmin
+      .from("profiles")
+      .select("*")
+      .eq("id", req.userId)
+      .single();
+
+    if (error || !profile) {
+      return res.status(404).json({ message: "Profile not found" });
+    }
+
+    res.status(200).json({
+      user: {
+        id: req.userId,
+        name: profile.name,
+        degree: profile.degree,
+        background: profile.background,
+        skills: profile.skills,
+        careerGoal: profile.career_goal,
+        targetCompany: profile.target_company,
+        targetRole: profile.target_role,
+        leetcodeUsername: profile.leetcode_username,
+      },
+    });
   } catch (error) {
     res.status(500).json({ message: "Server error", error: error.message });
   }
