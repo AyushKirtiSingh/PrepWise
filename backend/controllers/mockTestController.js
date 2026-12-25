@@ -1,142 +1,537 @@
 const TestResult = require("../models/TestResult");
-const User = require("../models/User");
+const { getProfileById } = require("../config/profile");
+const { normalizeTrackId, getTrackConfig } = require("../config/practiceCurriculum");
 const companyPatterns = require("../config/companyPatterns");
+const {
+  mockTestById,
+  getMockScheduleForTrack,
+} = require("../config/mockTestSchedule");
+const { recordStudyActivity, formatMockTestDescription } = require("./consistencyController");
+const { runCode } = require("../utils/codeRunner");
 
-const getBank = () => require("../config/questionBank");
+// Always derive authorized role track from the user's database profile
+const getAuthorizedTrack = async (userId) => {
+  const profile = await getProfileById(userId);
+  const trackId = normalizeTrackId(profile?.targetRole);
+  return getTrackConfig(trackId);
+};
 
-const shuffle = (arr) => {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
+const getTestLifecycleStatus = (test, nowMs, latestUnlockedWeek) => {
+  const unlockMs = Date.parse(test.unlockAt);
+  if (nowMs < unlockMs) return "upcoming";
+  if (test.week === latestUnlockedWeek) return "available";
+  return "past";
+};
+
+const getLatestUnlockedWeek = (schedule, nowMs) => {
+  let latest = 0;
+  for (const t of schedule) {
+    if (Date.parse(t.unlockAt) <= nowMs && t.week > latest) {
+      latest = t.week;
+    }
   }
-  return a;
+  return latest;
 };
 
-const buildTest = (company) => {
-  const bank = getBank();
-  const pattern = companyPatterns[company] || companyPatterns["Google"];
-  const selected = [];
-  const usedIds = new Set();
+const sanitizeQuestionForExam = (q) => {
+  const base = {
+    id: q.id,
+    topic: q.topic,
+    type: q.type || "MCQ",
+    difficulty: q.difficulty,
+    question: q.question,
+    description: q.description || null,
+    source: q.source || null,
+    sourceUrl: q.sourceUrl || null,
+  };
 
-  pattern.pattern.forEach(({ topic, type, count, difficulty }) => {
-    // try exact match first
-    let pool = bank.filter(q =>
-      q.topic === topic &&
-      q.type === type &&
-      q.difficulty === difficulty &&
-      !usedIds.has(q.id)
-    );
-    // relax difficulty if not enough
-    if (pool.length < count) {
-      pool = bank.filter(q =>
-        q.topic === topic &&
-        q.type === type &&
-        !usedIds.has(q.id)
-      );
-    }
-    // relax type if still not enough
-    if (pool.length < count) {
-      pool = bank.filter(q =>
-        q.topic === topic &&
-        !usedIds.has(q.id)
-      );
-    }
+  if (base.type === "MCQ") {
+    base.options = q.options;
+  } else if (base.type === "written") {
+    base.minWords = q.minWords || 10;
+    base.conceptLabels = (q.conceptGroups || []).map((g) => g.label);
+  } else if (base.type === "coding") {
+    base.examples = q.examples || [];
+    base.constraints = q.constraints || [];
+    base.functionName = q.functionName;
+    base.starterCode = q.starterCode;
+    base.sampleTests = (q.testCases || [])
+      .filter((tc) => tc.isSample)
+      .map((tc, idx) => ({
+        index: idx + 1,
+        input: tc.args.map((a) => JSON.stringify(a)).join(", "),
+        expected: JSON.stringify(tc.expected),
+      }));
+    base.totalTestCount = (q.testCases || []).length;
+  }
 
-    const picked = shuffle(pool).slice(0, count);
-    picked.forEach(q => { usedIds.add(q.id); selected.push(q); });
-  });
-
-  return { questions: shuffle(selected), pattern };
+  return base;
 };
 
-// ─── GET TEST PATTERN WITH ANSWERS ────────────────────
-exports.getTestPatternWithAnswers = async (req, res) => {
+const evaluateWrittenQuestion = (q, rawText) => {
+  const trimmed = (rawText || "").trim();
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  const lower = trimmed.toLowerCase();
+  const groups = q.conceptGroups || [];
+
+  const matchedConcepts = [];
+  const missingConcepts = [];
+  for (const g of groups) {
+    const found = (g.terms || []).some((term) => lower.includes(term.toLowerCase()));
+    if (found) matchedConcepts.push(g.label);
+    else missingConcepts.push(g.label);
+  }
+
+  const totalGroups = groups.length || 1;
+  const scorePercent = Math.round((matchedConcepts.length / totalGroups) * 100);
+  const minWords = q.minWords || 10;
+  const hasMinWords = words.length >= minWords;
+  const isCorrect = hasMinWords && scorePercent >= 60;
+
+  let verdict = "Accepted";
+  if (!trimmed) verdict = "Not Answered";
+  else if (!hasMinWords) verdict = "Too Short";
+  else if (!isCorrect) verdict = "Needs Improvement";
+
+  return {
+    isCorrect,
+    verdict,
+    scorePercent,
+    matchedConcepts,
+    missingConcepts,
+    wordCount: words.length,
+    minWords,
+    writtenAnswer: trimmed.slice(0, 2000),
+  };
+};
+
+// ─── GET WEEKLY SCHEDULE FOR LOGGED-IN USER'S ROLE ONLY (NO RANKINGS) ───
+exports.getSchedule = async (req, res) => {
   try {
     const userId = req.userId;
-    const user = await User.findById(userId);
-    if (!user) return res.status(404).json({ message: "User not found" });
+    const track = await getAuthorizedTrack(userId);
+    const schedule = getMockScheduleForTrack(track.id);
+    const allowedMockIds = new Set(schedule.map((t) => t.id));
 
-    const company = user.targetCompany;
-    const { questions, pattern } = buildTest(company);
+    const nowMs = Date.now();
+    const latestUnlockedWeek = getLatestUnlockedWeek(schedule, nowMs);
+
+    const userTests = await TestResult.find({ userId }).sort({ createdAt: -1 }).lean();
+    const attemptsByMockId = new Map();
+
+    for (const r of userTests) {
+      if (!r.mockTestId || !allowedMockIds.has(r.mockTestId)) continue;
+      if (!attemptsByMockId.has(r.mockTestId)) {
+        attemptsByMockId.set(r.mockTestId, []);
+      }
+      attemptsByMockId.get(r.mockTestId).push(r);
+    }
+
+    let completedCount = 0;
+    let availableCount = 0;
+    let pastCount = 0;
+    let upcomingCount = 0;
+
+    const tests = schedule.map((t) => {
+      const unlockMs = Date.parse(t.unlockAt);
+      const locked = nowMs < unlockMs;
+      const status = getTestLifecycleStatus(t, nowMs, latestUnlockedWeek);
+      const attempts = attemptsByMockId.get(t.id) || [];
+      const completed = attempts.length > 0;
+      const bestAccuracy = completed ? Math.max(...attempts.map((a) => a.accuracy || 0)) : null;
+      const bestScore = completed ? Math.max(...attempts.map((a) => a.score || 0)) : null;
+      const lastAccuracy = completed ? attempts[0].accuracy : null;
+
+      if (completed) completedCount += 1;
+      if (status === "available") availableCount += 1;
+      else if (status === "past") pastCount += 1;
+      else upcomingCount += 1;
+
+      return {
+        id: t.id,
+        track: t.track,
+        week: t.week,
+        company: t.company,
+        accent: t.accent,
+        title: t.title,
+        description: t.description,
+        duration: t.duration,
+        totalQuestions: t.totalQuestions,
+        breakdown: t.breakdown,
+        tips: t.tips,
+        unlockAt: t.unlockAt,
+        locked,
+        status,
+        soloPractice: status === "past",
+        completed,
+        attempts: attempts.length,
+        bestScore,
+        bestAccuracy,
+        lastAccuracy,
+      };
+    });
 
     res.status(200).json({
-      company,
-      duration: pattern.duration,
-      totalQuestions: questions.length,
-      description: pattern.description,
-      tips: pattern.tips,
-      questions,
+      serverTime: new Date(nowMs).toISOString(),
+      activeTrack: {
+        id: track.id,
+        label: track.label,
+        shortLabel: track.shortLabel,
+        accent: track.accent,
+      },
+      summary: {
+        totalTests: tests.length,
+        completedCount,
+        availableCount,
+        pastCount,
+        upcomingCount,
+      },
+      tests,
     });
   } catch (error) {
     res.status(500).json({ message: "Server error", error: error.message });
   }
 };
 
-// ─── SUBMIT TEST ──────────────────────────────────────
+// ─── GET SINGLE SCHEDULED TEST (ENFORCES ROLE + UNLOCK LOCK) ───
+exports.getScheduledTest = async (req, res) => {
+  try {
+    const { testId } = req.params;
+    const test = mockTestById.get(testId);
+    if (!test) {
+      return res.status(404).json({ message: "Mock test not found" });
+    }
+
+    const track = await getAuthorizedTrack(req.userId);
+    if (test.track !== track.id) {
+      return res.status(403).json({
+        message: `Access denied: this mock test belongs to a different role track. Your account is set to ${track.label}.`,
+      });
+    }
+
+    const nowMs = Date.now();
+    const unlockMs = Date.parse(test.unlockAt);
+    if (nowMs < unlockMs) {
+      return res.status(403).json({
+        message: `Week ${test.week} (${test.company}) mock test is locked until ${test.unlockAt}.`,
+        locked: true,
+        unlockAt: test.unlockAt,
+        serverTime: new Date(nowMs).toISOString(),
+      });
+    }
+
+    const schedule = getMockScheduleForTrack(track.id);
+    const latestUnlockedWeek = getLatestUnlockedWeek(schedule, nowMs);
+    const status = getTestLifecycleStatus(test, nowMs, latestUnlockedWeek);
+
+    res.status(200).json({
+      id: test.id,
+      track: test.track,
+      week: test.week,
+      company: test.company,
+      accent: test.accent,
+      title: test.title,
+      description: test.description,
+      duration: test.duration,
+      totalQuestions: test.totalQuestions,
+      breakdown: test.breakdown,
+      tips: test.tips,
+      unlockAt: test.unlockAt,
+      status,
+      soloPractice: status === "past",
+      questions: test.questions.map(sanitizeQuestionForExam),
+    });
+  } catch (error) {
+    res.status(500).json({ message: "Server error", error: error.message });
+  }
+};
+
+// ─── RUN SAMPLE CODE INSIDE A MOCK TEST (ENFORCES ROLE + LOCK) ───
+exports.runSampleCode = async (req, res) => {
+  try {
+    const { testId, questionId, language = "javascript", code } = req.body;
+    const test = testId ? mockTestById.get(testId) : null;
+    if (!test) {
+      return res.status(404).json({ message: "Mock test not found" });
+    }
+
+    const track = await getAuthorizedTrack(req.userId);
+    if (test.track !== track.id) {
+      return res.status(403).json({
+        message: `Access denied: this mock test belongs to a different role track. Your account is set to ${track.label}.`,
+      });
+    }
+
+    if (Date.now() < Date.parse(test.unlockAt)) {
+      return res.status(403).json({
+        message: `Week ${test.week} (${test.company}) mock test is locked until ${test.unlockAt}.`,
+        locked: true,
+        unlockAt: test.unlockAt,
+      });
+    }
+
+    const question = test.questions.find((q) => q.id === questionId && q.type === "coding");
+    if (!question) {
+      return res.status(404).json({ message: "Coding question not found in this mock test" });
+    }
+
+    const result = runCode({ language, code, problem: question, mode: "sample" });
+    res.status(200).json(result);
+  } catch (error) {
+    res.status(500).json({ message: "Runner error", error: error.message });
+  }
+};
+
+// ─── SUBMIT TEST (GRADES MCQs + WRITTEN + CODING SERVER-SIDE) ───
 exports.submitTest = async (req, res) => {
   try {
     const userId = req.userId;
-    const { answers, timeTaken, company } = req.body;
+    const { testId, answers, timeTaken } = req.body;
 
-    if (!answers || answers.length === 0) {
+    if (!answers || !Array.isArray(answers)) {
       return res.status(400).json({ message: "No answers submitted" });
     }
 
-    const totalQuestions = answers.length;
-    const correct = answers.filter(a => a.isCorrect).length;
+    const scheduledTest = testId ? mockTestById.get(testId) : null;
+    if (!scheduledTest) {
+      return res.status(404).json({ message: "Mock test not found" });
+    }
+
+    const track = await getAuthorizedTrack(userId);
+    if (scheduledTest.track !== track.id) {
+      return res.status(403).json({
+        message: `Access denied: this mock test belongs to a different role track. Your account is set to ${track.label}.`,
+      });
+    }
+
+    const nowMs = Date.now();
+    if (nowMs < Date.parse(scheduledTest.unlockAt)) {
+      return res.status(403).json({
+        message: `Week ${scheduledTest.week} (${scheduledTest.company}) mock test is locked until ${scheduledTest.unlockAt}.`,
+        locked: true,
+        unlockAt: scheduledTest.unlockAt,
+      });
+    }
+
+    const schedule = getMockScheduleForTrack(track.id);
+    const allowedMockIds = new Set(schedule.map((t) => t.id));
+    const latestUnlockedWeek = getLatestUnlockedWeek(schedule, nowMs);
+    const status = getTestLifecycleStatus(scheduledTest, nowMs, latestUnlockedWeek);
+
+    const submittedByQId = new Map();
+    for (const a of answers) {
+      if (a && a.questionId !== undefined) {
+        submittedByQId.set(a.questionId, a);
+      }
+    }
+
+    let correct = 0;
+    const topicMap = {};
+    const typeMap = {
+      MCQ: { type: "MCQ", correct: 0, total: 0 },
+      written: { type: "written", correct: 0, total: 0 },
+      coding: { type: "coding", correct: 0, total: 0 },
+    };
+
+    const review = scheduledTest.questions.map((q) => {
+      const sub = submittedByQId.get(q.id) || {};
+      const qType = q.type || "MCQ";
+      if (!topicMap[q.topic]) topicMap[q.topic] = { topic: q.topic, correct: 0, total: 0 };
+      topicMap[q.topic].total += 1;
+      if (!typeMap[qType]) typeMap[qType] = { type: qType, correct: 0, total: 0 };
+      typeMap[qType].total += 1;
+
+      if (qType === "MCQ") {
+        const userIdx = sub.userAnswerIndex !== undefined ? Number(sub.userAnswerIndex) : -1;
+        const isCorrect = userIdx === q.answer;
+        if (isCorrect) {
+          correct += 1;
+          topicMap[q.topic].correct += 1;
+          typeMap[qType].correct += 1;
+        }
+        return {
+          questionId: q.id,
+          type: "MCQ",
+          topic: q.topic,
+          difficulty: q.difficulty,
+          question: q.question,
+          options: q.options,
+          userAnswerIndex: userIdx,
+          correctAnswerIndex: q.answer,
+          isCorrect,
+          verdict: isCorrect ? "Accepted" : "Wrong Answer",
+          explanation: q.explanation,
+        };
+      }
+
+      if (qType === "written") {
+        const evalRes = evaluateWrittenQuestion(q, sub.writtenAnswer);
+        if (evalRes.isCorrect) {
+          correct += 1;
+          topicMap[q.topic].correct += 1;
+          typeMap[qType].correct += 1;
+        }
+        return {
+          questionId: q.id,
+          type: "written",
+          topic: q.topic,
+          difficulty: q.difficulty,
+          question: q.question,
+          writtenAnswer: evalRes.writtenAnswer,
+          scorePercent: evalRes.scorePercent,
+          matchedConcepts: evalRes.matchedConcepts,
+          missingConcepts: evalRes.missingConcepts,
+          wordCount: evalRes.wordCount,
+          minWords: evalRes.minWords,
+          modelAnswer: q.modelAnswer,
+          isCorrect: evalRes.isCorrect,
+          verdict: evalRes.verdict,
+          explanation: evalRes.isCorrect
+            ? `Accepted (${evalRes.scorePercent}% concept coverage).`
+            : `${evalRes.verdict} (${evalRes.scorePercent}% concept coverage).`,
+        };
+      }
+
+      // coding question — execute against sample + hidden test cases
+      const language = sub.language || "javascript";
+      const code = typeof sub.code === "string" ? sub.code : "";
+      const hasUserCode = Boolean(code.trim());
+      const runRes = hasUserCode
+        ? runCode({ language, code, problem: q, mode: "submit" })
+        : {
+            verdict: "Not Attempted",
+            accepted: false,
+            passedTests: 0,
+            totalTests: (q.testCases || []).length,
+            runtimeMs: 0,
+            error: "No code submitted.",
+            testResults: [],
+          };
+
+      if (runRes.accepted) {
+        correct += 1;
+        topicMap[q.topic].correct += 1;
+        typeMap[qType].correct += 1;
+      }
+
+      return {
+        questionId: q.id,
+        type: "coding",
+        topic: q.topic,
+        difficulty: q.difficulty,
+        question: q.question,
+        language,
+        verdict: runRes.verdict,
+        passedTests: runRes.passedTests,
+        totalTests: runRes.totalTests,
+        runtimeMs: runRes.runtimeMs,
+        error: runRes.error,
+        isCorrect: runRes.accepted,
+        explanation: runRes.accepted
+          ? `Accepted! Passed all ${runRes.totalTests}/${runRes.totalTests} test cases in ${runRes.runtimeMs}ms.`
+          : runRes.error
+          ? `${runRes.verdict}: ${runRes.error}`
+          : `${runRes.verdict} — passed ${runRes.passedTests}/${runRes.totalTests} test cases.`,
+      };
+    });
+
+    const totalQuestions = scheduledTest.questions.length;
     const wrong = totalQuestions - correct;
     const score = correct;
-    const accuracy = Math.round((correct / totalQuestions) * 100);
-
-    const topicMap = {};
-    answers.forEach(a => {
-      if (!topicMap[a.topic]) topicMap[a.topic] = { topic: a.topic, correct: 0, total: 0 };
-      topicMap[a.topic].total++;
-      if (a.isCorrect) topicMap[a.topic].correct++;
-    });
+    const accuracy = totalQuestions > 0 ? Math.round((correct / totalQuestions) * 100) : 0;
     const topicBreakdown = Object.values(topicMap);
-
+    const typeBreakdown = Object.values(typeMap).filter((tb) => tb.total > 0);
     const level = accuracy >= 80 ? "advanced" : accuracy >= 50 ? "intermediate" : "beginner";
 
-    const pastTests = await TestResult.find({ userId }).sort({ createdAt: -1 }).limit(3);
+    const pastTests = (await TestResult.find({ userId }).sort({ createdAt: -1 }).lean()).filter(
+      (r) => r.mockTestId && allowedMockIds.has(r.mockTestId)
+    );
 
     const feedback = [];
-    topicBreakdown.forEach(t => {
+    typeBreakdown.forEach((tb) => {
+      const label = tb.type === "coding" ? "Coding" : tb.type === "written" ? "Written" : "MCQs";
+      feedback.push(`${label}: ${tb.correct}/${tb.total} passed`);
+    });
+    topicBreakdown.forEach((t) => {
       const acc = Math.round((t.correct / t.total) * 100);
-      if (acc >= 80) feedback.push(`Excellent on ${t.topic} — ${acc}% accuracy`);
-      else if (acc >= 50) feedback.push(`${t.topic} needs more practice — ${acc}% accuracy`);
-      else feedback.push(`Focus more on ${t.topic} — only ${acc}% accuracy`);
+      if (acc >= 80) feedback.push(`Strong on ${t.topic} — ${acc}% accuracy`);
+      else if (acc < 50) feedback.push(`Focus more on ${t.topic} — ${acc}% accuracy`);
     });
 
     if (pastTests.length > 0) {
       const diff = accuracy - pastTests[0].accuracy;
-      if (diff > 0) feedback.push(`Improved by ${diff}% since your last test!`);
-      else if (diff < 0) feedback.push(`Score dropped by ${Math.abs(diff)}% since last test. Keep practicing!`);
-      else feedback.push("Same score as last test. Push harder!");
+      if (diff > 0) feedback.push(`Personal improvement: +${diff}% vs. your last test!`);
+      else if (diff < 0) feedback.push(`${diff}% vs. your last test. Review the explanations below.`);
+      else feedback.push("Matched your previous test accuracy.");
     } else {
-      feedback.push("This is your first test. Keep practicing to see your progress!");
+      feedback.push("First mixed mock test completed! Keep working through weekly sets.");
     }
 
-    const pattern = companyPatterns[company] || companyPatterns["Google"];
-    const timeBonus = Math.min((pattern.duration / (timeTaken || pattern.duration)), 1);
-    const readinessScore = Math.min(Math.round(accuracy * 0.7 + timeBonus * 30), 100);
+    const patternDuration = scheduledTest.duration || companyPatterns[scheduledTest.company]?.duration || 90 * 60;
+    const safeTimeTaken = Math.max(0, Math.min(Number(timeTaken) || 0, patternDuration * 2));
+    const timeBonus = safeTimeTaken > 0 ? Math.min(patternDuration / safeTimeTaken, 1) : 1;
+    const readinessScore = Math.min(Math.round(accuracy * 0.75 + timeBonus * 25), 100);
 
-    await TestResult.create({
+    const attemptId = `test_${Date.now()}_${scheduledTest.id}`;
+    const testResult = await TestResult.create({
       userId,
-      testId: `test_${Date.now()}`,
-      score, totalQuestions, accuracy,
-      timeTaken, topicBreakdown, level,
+      testId: attemptId,
+      mockTestId: scheduledTest.id,
+      week: scheduledTest.week,
+      company: scheduledTest.company,
+      title: scheduledTest.title,
+      isPastTest: status === "past",
+      score,
+      totalQuestions,
+      accuracy,
+      timeTaken: safeTimeTaken,
+      topicBreakdown,
+      typeBreakdown,
+      level,
       feedback: feedback.join(" | "),
       readinessScore,
     });
 
+    try {
+      await recordStudyActivity(userId, {
+        type: "mock_test",
+        description: formatMockTestDescription(
+          `Week ${scheduledTest.week} ${scheduledTest.company}`,
+          score,
+          totalQuestions,
+          accuracy
+        ),
+        status: "completed",
+        topic: scheduledTest.company,
+        sourceId: testResult.testId,
+        timestamp: testResult.createdAt,
+      });
+    } catch (logErr) {
+      console.error("Activity log error (mock test):", logErr.message);
+    }
+
     res.status(201).json({
       message: "Test submitted successfully",
       result: {
-        score, totalQuestions, correct, wrong,
-        accuracy, level, readinessScore,
-        timeTaken, topicBreakdown, feedback, company,
+        testId: attemptId,
+        mockTestId: scheduledTest.id,
+        track: scheduledTest.track,
+        week: scheduledTest.week,
+        company: scheduledTest.company,
+        title: scheduledTest.title,
+        isPastTest: status === "past",
+        score,
+        totalQuestions,
+        correct,
+        wrong,
+        accuracy,
+        level,
+        readinessScore,
+        timeTaken: safeTimeTaken,
+        topicBreakdown,
+        typeBreakdown,
+        feedback,
+        review,
       },
       improvement: pastTests.length > 0 ? accuracy - pastTests[0].accuracy : null,
     });
@@ -145,18 +540,33 @@ exports.submitTest = async (req, res) => {
   }
 };
 
-// ─── GET ALL TEST RESULTS ─────────────────────────────
+// ─── GET ALL PERSONAL TEST RESULTS FOR USER'S ROLE ONLY ───
 exports.getMyTests = async (req, res) => {
   try {
     const userId = req.userId;
-    const tests = await TestResult.find({ userId }).sort({ createdAt: -1 });
-    if (tests.length === 0) return res.status(200).json({ message: "No tests taken yet", tests: [] });
+    const track = await getAuthorizedTrack(userId);
+    const allowedMockIds = new Set(getMockScheduleForTrack(track.id).map((t) => t.id));
+
+    const allTests = await TestResult.find({ userId }).sort({ createdAt: -1 }).lean();
+    const tests = allTests.filter((r) => r.mockTestId && allowedMockIds.has(r.mockTestId));
+
+    if (tests.length === 0) {
+      return res.status(200).json({
+        track: track.id,
+        totalTests: 0,
+        latestAccuracy: 0,
+        trend: "stable",
+        trendValue: 0,
+        tests: [],
+      });
+    }
 
     const latestAccuracy = tests[0].accuracy;
     const oldestAccuracy = tests[tests.length - 1].accuracy;
     const trend = latestAccuracy - oldestAccuracy;
 
     res.status(200).json({
+      track: track.id,
       totalTests: tests.length,
       latestAccuracy,
       trend: trend > 0 ? "improving" : trend < 0 ? "declining" : "stable",

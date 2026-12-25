@@ -22,14 +22,34 @@ const topicBreakdownSchema = new mongoose.Schema(
 const testResultSchema = new mongoose.Schema(
   {
     userId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
+      type: String,
       required: true,
     },
 
     testId: {
       type: String,
-      required: true,        // unique ID for this test session
+      required: true,        // unique ID for this test attempt
+    },
+
+    mockTestId: {
+      type: String,          // links to weekly scheduled test ID (e.g. "wk01_google")
+    },
+
+    week: {
+      type: Number,          // scheduled week number (1..18)
+    },
+
+    company: {
+      type: String,          // e.g. "Google", "Amazon", "Microsoft"
+    },
+
+    title: {
+      type: String,          // e.g. "Google — Algorithmic Depth & Systems"
+    },
+
+    isPastTest: {
+      type: Boolean,         // true when taken as past/solo practice after newer week unlocked
+      default: false,
     },
 
     score: {
@@ -53,6 +73,20 @@ const testResultSchema = new mongoose.Schema(
 
     topicBreakdown: {
       type: [topicBreakdownSchema],  // array of per-topic results
+      default: [],
+    },
+
+    typeBreakdown: {
+      type: [
+        new mongoose.Schema(
+          {
+            type: { type: String },
+            correct: { type: Number, default: 0 },
+            total: { type: Number, default: 0 },
+          },
+          { _id: false }
+        ),
+      ],
       default: [],
     },
 
