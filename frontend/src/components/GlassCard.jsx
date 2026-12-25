@@ -1,8 +1,8 @@
-const GlassCard = ({ children, style = {}, hover = true, onClick, accent = "#00ffc8" }) => (
+const GlassCard = ({ children, style = {}, onClick }) => (
   <div
     onClick={onClick}
-    className={`neon-card ${hover ? "" : ""}`}
-    style={{ "--accent": accent, padding: "24px", ...style }}
+    className="saas-card"
+    style={{ padding: 24, ...style }}
   >
     {children}
   </div>

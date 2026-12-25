@@ -1,20 +1,38 @@
 import { Link } from "react-router-dom";
-import ParticleBackground from "../components/ParticleBackground";
-import BackgroundOrbs from "../components/BackgroundOrbs";
 
 const NotFound = () => (
-  <div style={{ minHeight: "100vh", background: "#000", display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>
-    <BackgroundOrbs /><ParticleBackground />
-    <div className="page-enter" style={{ position: "relative", zIndex: 10, textAlign: "center" }}>
-      <p className="mono neon-green neon-text" style={{ fontSize: 11, letterSpacing: 4, marginBottom: 16 }}>// ERROR 404</p>
-      <h1 style={{ fontSize: 96, fontWeight: 700, letterSpacing: -4, color: "white", lineHeight: 1, marginBottom: 12 }}>
-        4<span className="neon-green neon-text">0</span>4
+  <div
+    style={{
+      minHeight: "100vh",
+      background: "var(--bg-app)",
+      color: "var(--text-primary)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: 24,
+    }}
+  >
+    <div className="page-enter" style={{ textAlign: "center", maxWidth: 420 }}>
+      <p
+        style={{
+          fontSize: 12,
+          fontWeight: 600,
+          letterSpacing: "0.08em",
+          color: "var(--accent-text)",
+          textTransform: "uppercase",
+          marginBottom: 12,
+        }}
+      >
+        Error 404
+      </p>
+      <h1 style={{ fontSize: 64, fontWeight: 700, letterSpacing: -2, lineHeight: 1, marginBottom: 12 }}>
+        404
       </h1>
-      <p className="mono" style={{ fontSize: 13, color: "rgba(255,255,255,0.25)", letterSpacing: 2, marginBottom: 32 }}>PAGE NOT FOUND — MISSION ABORTED</p>
-      <Link to="/dashboard" style={{ textDecoration: "none" }}>
-        <button className="btn-neon" style={{ padding: "12px 28px", borderRadius: 4, fontSize: 13, letterSpacing: 2 }}>
-          ← RETURN TO BASE
-        </button>
+      <p style={{ fontSize: 15, color: "var(--text-secondary)", marginBottom: 28, lineHeight: 1.6 }}>
+        The page you are looking for does not exist or has been moved.
+      </p>
+      <Link to="/dashboard" className="btn-primary" style={{ textDecoration: "none", padding: "10px 20px" }}>
+        Back to Dashboard
       </Link>
     </div>
   </div>
