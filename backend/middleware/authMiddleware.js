@@ -1,27 +1,32 @@
-const jwt = require("jsonwebtoken");
+const { supabase } = require("../config/supabase");
 
-const protect = (req, res, next) => {
+const protect = async (req, res, next) => {
   try {
-    // 1. get token from request headers
     const authHeader = req.headers.authorization;
-
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       return res.status(401).json({ message: "Not logged in. Please login first." });
     }
 
-    // 2. extract the token — header looks like "Bearer eyJhbGci..."
     const token = authHeader.split(" ")[1];
 
-    // 3. verify token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "default_secret");
+    // ask Supabase: is this token valid, and who is it for?
+    const { data: { user }, error } = await supabase.auth.getUser(token);
 
-    // 4. attach userId to request so next function can use it
-    req.userId = decoded.userId;
+    if (error || !user) {
+      return res.status(401).json({ message: "Invalid or expired token. Please login again." });
+    }
 
-    // 5. move to the next function
+    // enforce email verification here — this is the fix for your original problem
+    if (!user.email_confirmed_at) {
+      return res.status(401).json({ message: "Please verify your email before logging in." });
+    }
+
+    // attach the user's ID for every controller downstream to use
+    req.userId = user.id;
+    req.userEmail = user.email;
     next();
   } catch (error) {
-    res.status(401).json({ message: "Invalid or expired token. Please login again." });
+    res.status(401).json({ message: "Authentication failed." });
   }
 };
 
