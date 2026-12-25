@@ -1,4 +1,4 @@
-const User = require("../models/User");
+const { getProfileById, updateProfileById } = require("../config/profile");
 const Roadmap = require("../models/Roadmap");
 
 // LeetCode public GraphQL API — no auth needed for public profiles
@@ -69,7 +69,7 @@ exports.connectLeetCode = async (req, res) => {
     }
 
     // save username to user profile
-    await User.findByIdAndUpdate(userId, { leetcodeUsername: username });
+    await updateProfileById(userId, { leetcodeUsername: username });
 
     const stats = leetcodeData.data.matchedUser.submitStats.acSubmissionNum;
     const easy = stats.find(s => s.difficulty === "Easy")?.count || 0;
@@ -96,7 +96,10 @@ exports.connectLeetCode = async (req, res) => {
 exports.getLeetCodeStats = async (req, res) => {
   try {
     const userId = req.userId;
-    const user = await User.findById(userId);
+    const user = await getProfileById(userId);
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
 
     if (!user.leetcodeUsername) {
       return res.status(200).json({
@@ -134,23 +137,29 @@ exports.getLeetCodeStats = async (req, res) => {
       .filter(s => s.statusDisplay === "Accepted")
       .map(s => s.titleSlug);
 
-    // auto sync with roadmap
+    // auto sync with phase-wise roadmap
     const roadmap = await Roadmap.findOne({ userId });
     let autoMarked = 0;
-    if (roadmap) {
-      roadmap.plan.forEach(day => {
-        if (!day.isCompleted && day.resources?.practice) {
-          const hasMatch = day.resources.practice.some(p => {
-            const slug = p.url.split("/problems/")[1]?.replace("/", "") || "";
-            return recentSolved.includes(slug);
-          });
-          if (hasMatch) {
-            day.isCompleted = true;
-            autoMarked++;
+    if (roadmap && Array.isArray(roadmap.phases)) {
+      roadmap.phases.forEach(phase => {
+        (phase.topics || []).forEach(topic => {
+          if (topic.status !== "completed" && Array.isArray(topic.resources?.articles)) {
+            const hasMatch = topic.resources.articles.some(p => {
+              const slug = p.url?.split("/problems/")[1]?.replace("/", "") || "";
+              return slug && recentSolved.includes(slug);
+            });
+            if (hasMatch) {
+              topic.status = "completed";
+              topic.updatedAt = new Date();
+              autoMarked++;
+            }
           }
-        }
+        });
       });
-      if (autoMarked > 0) await roadmap.save();
+      if (autoMarked > 0) {
+        roadmap.markModified("phases");
+        await roadmap.save();
+      }
     }
 
     res.status(200).json({
@@ -174,7 +183,7 @@ exports.getLeetCodeStats = async (req, res) => {
 // ─── DISCONNECT LEETCODE ──────────────────────────────
 exports.disconnectLeetCode = async (req, res) => {
   try {
-    await User.findByIdAndUpdate(req.userId, { leetcodeUsername: null });
+    await updateProfileById(req.userId, { leetcodeUsername: null });
     res.status(200).json({ message: "LeetCode disconnected" });
   } catch (error) {
     res.status(500).json({ message: "Server error", error: error.message });
