@@ -1,27 +1,74 @@
 const mongoose = require("mongoose");
 
-const resourceSchema = new mongoose.Schema({
-  youtube: [{ title: String, channel: String, url: String }],
-  practice: [{ title: String, url: String, source: String }],
-}, { _id: false });
+const topicResourcesSchema = new mongoose.Schema(
+  {
+    youtube: [{ title: String, channel: String, url: String }],
+    articles: [{ title: String, source: String, url: String }],
+    internalPractice: [{ label: String, url: String, topic: String }],
+    internalMocks: [{ label: String, url: String, note: String }],
+  },
+  { _id: false }
+);
 
-const dayPlanSchema = new mongoose.Schema({
-  day: { type: Number, required: true },
-  topic: { type: String, required: true },
-  tasks: { type: [String], default: [] },
-  isCompleted: { type: Boolean, default: false },
-  resources: { type: resourceSchema, default: null },
-}, { _id: false });
+const topicSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    title: { type: String, required: true },
+    description: { type: String, default: "" },
+    priority: {
+      type: String,
+      enum: ["essential", "recommended", "deep_dive"],
+      default: "essential",
+    },
+    paceTag: { type: String, default: "Self-paced" },
+    keyFocus: { type: [String], default: [] },
+    status: {
+      type: String,
+      enum: ["not_started", "in_progress", "completed"],
+      default: "not_started",
+    },
+    resources: { type: topicResourcesSchema, default: null },
+    updatedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
 
-const roadmapSchema = new mongoose.Schema({
-  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-  targetRole: { type: String, required: true },
-  targetCompany: { type: String, required: true },
-  level: { type: String, enum: ["beginner", "intermediate", "advanced"], required: true },
-  background: { type: String, enum: ["technical", "non-technical"], required: true },
-  totalDays: { type: Number, required: true },
-  plan: { type: [dayPlanSchema], default: [] },
-}, { timestamps: true });
+const phaseSchema = new mongoose.Schema(
+  {
+    phaseId: { type: String, required: true },
+    phaseNumber: { type: Number, required: true },
+    title: { type: String, required: true },
+    subtitle: { type: String, default: "" },
+    accent: { type: String, default: "#00ffc8" },
+    topics: { type: [topicSchema], default: [] },
+  },
+  { _id: false }
+);
+
+const roadmapSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true },
+    targetRole: { type: String, default: "SWE" },
+    targetCompany: { type: String, default: "Product Tech" },
+    targetTime: {
+      type: String,
+      enum: ["1_month", "3_months", "6_months"],
+      default: "3_months",
+    },
+    currentLevel: {
+      type: String,
+      enum: ["beginner", "intermediate", "revision"],
+      default: "intermediate",
+    },
+    targetGoal: {
+      type: String,
+      enum: ["service", "product", "top_tech"],
+      default: "product",
+    },
+    phases: { type: [phaseSchema], default: [] },
+  },
+  { timestamps: true }
+);
 
 roadmapSchema.index({ userId: 1 });
 

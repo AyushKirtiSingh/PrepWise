@@ -3,12 +3,12 @@ const router = express.Router();
 const {
   generateRoadmap,
   getRoadmap,
-  completeDay,
+  updateTopicStatus,
 } = require("../controllers/roadmapController");
 const protect = require("../middleware/authMiddleware");
 
 router.post("/generate", protect, generateRoadmap);
 router.get("/", protect, getRoadmap);
-router.patch("/complete/:day", protect, completeDay);
+router.patch("/topic/:topicId/status", protect, updateTopicStatus);
 
 module.exports = router;
