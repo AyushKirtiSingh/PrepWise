@@ -1,4 +1,4 @@
-const TestResult = require("../models/TestResult");
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
 const { normalizeTrackId, getTrackConfig } = require("../config/practiceCurriculum");
 const companyPatterns = require("../config/companyPatterns");
@@ -105,6 +105,42 @@ const evaluateWrittenQuestion = (q, rawText) => {
   };
 };
 
+const mapTestResultRow = (r) => ({
+  _id: r.id,
+  id: r.id,
+  userId: r.user_id,
+  testId: r.test_id,
+  mockTestId: r.mock_test_id || null,
+  week: r.week ?? null,
+  company: r.company || null,
+  title: r.title || null,
+  isPastTest: Boolean(r.is_past_test),
+  score: r.score,
+  totalQuestions: r.total_questions,
+  accuracy: Number(r.accuracy),
+  timeTaken: r.time_taken || 0,
+  topicBreakdown: Array.isArray(r.topic_breakdown) ? r.topic_breakdown : [],
+  typeBreakdown: Array.isArray(r.type_breakdown) ? r.type_breakdown : [],
+  level: r.level || "beginner",
+  feedback: r.feedback || "",
+  readinessScore: r.readiness_score ?? 0,
+  createdAt: r.created_at,
+});
+
+const fetchUserTestResults = async (userId) => {
+  const { data, error } = await supabaseAdmin
+    .from("test_results")
+    .select("*")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    console.error("Supabase fetchUserTestResults error:", error.message);
+    throw new Error(`Failed to fetch test results: ${error.message}`);
+  }
+  return (data || []).map(mapTestResultRow);
+};
+
 // ─── GET WEEKLY SCHEDULE FOR LOGGED-IN USER'S ROLE ONLY (NO RANKINGS) ───
 exports.getSchedule = async (req, res) => {
   try {
@@ -116,7 +152,7 @@ exports.getSchedule = async (req, res) => {
     const nowMs = Date.now();
     const latestUnlockedWeek = getLatestUnlockedWeek(schedule, nowMs);
 
-    const userTests = await TestResult.find({ userId }).sort({ createdAt: -1 }).lean();
+    const userTests = await fetchUserTestResults(userId);
     const attemptsByMockId = new Map();
 
     for (const r of userTests) {
@@ -443,7 +479,7 @@ exports.submitTest = async (req, res) => {
     const typeBreakdown = Object.values(typeMap).filter((tb) => tb.total > 0);
     const level = accuracy >= 80 ? "advanced" : accuracy >= 50 ? "intermediate" : "beginner";
 
-    const pastTests = (await TestResult.find({ userId }).sort({ createdAt: -1 }).lean()).filter(
+    const pastTests = (await fetchUserTestResults(userId)).filter(
       (r) => r.mockTestId && allowedMockIds.has(r.mockTestId)
     );
 
@@ -473,24 +509,38 @@ exports.submitTest = async (req, res) => {
     const readinessScore = Math.min(Math.round(accuracy * 0.75 + timeBonus * 25), 100);
 
     const attemptId = `test_${Date.now()}_${scheduledTest.id}`;
-    const testResult = await TestResult.create({
-      userId,
-      testId: attemptId,
-      mockTestId: scheduledTest.id,
-      week: scheduledTest.week,
-      company: scheduledTest.company,
-      title: scheduledTest.title,
-      isPastTest: status === "past",
-      score,
-      totalQuestions,
-      accuracy,
-      timeTaken: safeTimeTaken,
-      topicBreakdown,
-      typeBreakdown,
-      level,
-      feedback: feedback.join(" | "),
-      readinessScore,
-    });
+    const { data: insertedTest, error: insertErr } = await supabaseAdmin
+      .from("test_results")
+      .insert({
+        user_id: userId,
+        test_id: attemptId,
+        mock_test_id: scheduledTest.id,
+        week: scheduledTest.week,
+        company: scheduledTest.company,
+        title: scheduledTest.title,
+        is_past_test: status === "past",
+        score,
+        total_questions: totalQuestions,
+        accuracy,
+        time_taken: safeTimeTaken,
+        topic_breakdown: topicBreakdown,
+        type_breakdown: typeBreakdown,
+        level,
+        feedback: feedback.join(" | "),
+        readiness_score: readinessScore,
+      })
+      .select()
+      .single();
+
+    if (insertErr || !insertedTest) {
+      console.error("Supabase test_results insert error:", insertErr?.message);
+      return res.status(500).json({
+        message: "Failed to save mock test result to database",
+        error: insertErr?.message,
+      });
+    }
+
+    const testResult = mapTestResultRow(insertedTest);
 
     try {
       await recordStudyActivity(userId, {
@@ -547,7 +597,7 @@ exports.getMyTests = async (req, res) => {
     const track = await getAuthorizedTrack(userId);
     const allowedMockIds = new Set(getMockScheduleForTrack(track.id).map((t) => t.id));
 
-    const allTests = await TestResult.find({ userId }).sort({ createdAt: -1 }).lean();
+    const allTests = await fetchUserTestResults(userId);
     const tests = allTests.filter((r) => r.mockTestId && allowedMockIds.has(r.mockTestId));
 
     if (tests.length === 0) {

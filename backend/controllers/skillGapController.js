@@ -1,5 +1,5 @@
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
-const RoleRequirement = require("../models/RoleRequirement");
 
 exports.getSkillGap = async (req, res) => {
   try {
@@ -12,15 +12,26 @@ exports.getSkillGap = async (req, res) => {
     }
 
     // 2. get role requirements
-    const roleReq = await RoleRequirement.findOne({
-      company: user.targetCompany,
-      role: user.targetRole,
-    });
-    if (!roleReq) {
+    const { data: roleRow, error: roleErr } = await supabaseAdmin
+      .from("role_requirements")
+      .select("*")
+      .eq("company", user.targetCompany)
+      .eq("role", user.targetRole)
+      .maybeSingle();
+
+    if (roleErr) {
+      console.error("Supabase skillGap role_requirements error:", roleErr.message);
+      return res.status(500).json({ message: "Failed to fetch role requirements", error: roleErr.message });
+    }
+    if (!roleRow) {
       return res.status(404).json({
         message: "Role requirements not found",
       });
     }
+    const roleReq = {
+      ...roleRow,
+      requiredSkills: roleRow.required_skills || [],
+    };
 
     // 3. compare skills
     const userSkills = user.skills.map((s) => s.toLowerCase());

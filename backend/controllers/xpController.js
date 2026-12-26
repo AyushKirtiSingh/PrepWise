@@ -1,4 +1,4 @@
-const UserXP = require("../models/UserXP");
+const { supabaseAdmin } = require("../config/supabase");
 
 // XP values for each action
 const XP_VALUES = {
@@ -51,16 +51,62 @@ const getNextLevel = (currentLevelNumber) => {
   return LEVELS.find(l => l.number === currentLevelNumber + 1) || null;
 };
 
+const getOrCreateUserXP = async (userId) => {
+  const { data: existing, error: fetchErr } = await supabaseAdmin
+    .from("user_xp")
+    .select("*")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    console.error("Supabase user_xp fetch error:", fetchErr.message);
+    throw new Error(`Failed to fetch XP: ${fetchErr.message}`);
+  }
+
+  if (existing) {
+    return {
+      ...existing,
+      totalXP: existing.total_xp || 0,
+      levelNumber: existing.level_number || 1,
+      badges: Array.isArray(existing.badges) ? existing.badges : [],
+      xpLog: Array.isArray(existing.xp_log) ? existing.xp_log : [],
+    };
+  }
+
+  const { data: created, error: createErr } = await supabaseAdmin
+    .from("user_xp")
+    .insert({
+      user_id: userId,
+      total_xp: 0,
+      level: "Bronze",
+      level_number: 1,
+      badges: [],
+      xp_log: [],
+    })
+    .select()
+    .single();
+
+  if (createErr || !created) {
+    console.error("Supabase user_xp create error:", createErr?.message);
+    throw new Error(`Failed to initialize XP: ${createErr?.message}`);
+  }
+
+  return {
+    ...created,
+    totalXP: created.total_xp || 0,
+    levelNumber: created.level_number || 1,
+    badges: [],
+    xpLog: [],
+  };
+};
+
 // ─── AWARD XP ─────────────────────────────────────────
 exports.awardXP = async (userId, action, extraData = {}) => {
   try {
     let xpToAdd = XP_VALUES[action] || 0;
     if (xpToAdd === 0) return null;
 
-    let userXP = await UserXP.findOne({ userId });
-    if (!userXP) {
-      userXP = await UserXP.create({ userId, totalXP: 0 });
-    }
+    const userXP = await getOrCreateUserXP(userId);
 
     const oldXP = userXP.totalXP;
     userXP.totalXP += xpToAdd;
@@ -115,7 +161,22 @@ exports.awardXP = async (userId, action, extraData = {}) => {
       userXP.xpLog = userXP.xpLog.slice(-50);
     }
 
-    await userXP.save();
+    const { error: updErr } = await supabaseAdmin
+      .from("user_xp")
+      .update({
+        total_xp: userXP.totalXP,
+        level: userXP.level,
+        level_number: userXP.levelNumber,
+        badges: userXP.badges,
+        xp_log: userXP.xpLog,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_id", userId);
+
+    if (updErr) {
+      console.error("Supabase user_xp update error:", updErr.message);
+      return null;
+    }
 
     return {
       xpEarned: xpToAdd,
@@ -136,11 +197,7 @@ exports.awardXP = async (userId, action, extraData = {}) => {
 exports.getMyXP = async (req, res) => {
   try {
     const userId = req.userId;
-    let userXP = await UserXP.findOne({ userId });
-
-    if (!userXP) {
-      userXP = await UserXP.create({ userId, totalXP: 0 });
-    }
+    const userXP = await getOrCreateUserXP(userId);
 
     const currentLevel = getLevel(userXP.totalXP);
     const nextLevel = getNextLevel(currentLevel.number);

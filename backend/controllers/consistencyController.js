@@ -1,7 +1,4 @@
-const ActivityLog = require("../models/ActivityLog");
-const PracticeRecord = require("../models/PracticeRecord");
-const TestResult = require("../models/TestResult");
-const Notification = require("../models/Notification");
+const { supabaseAdmin } = require("../config/supabase");
 const questionBank = require("../config/questionBank");
 const { practiceCurriculum } = require("../config/practiceCurriculum");
 
@@ -126,10 +123,28 @@ const recordStudyActivity = async (userId, payload = {}) => {
   const dateStr = toDateStr(eventTime);
 
   // Determine whether this user already had an active record on dateStr
-  const existingLogs = await ActivityLog.find({ userId });
+  const [
+    { data: existingLogs, error: logsErr },
+    { data: practiceDates, error: pErr },
+    { data: testDates, error: tErr },
+  ] = await Promise.all([
+    supabaseAdmin.from("activity_logs").select("*").eq("user_id", userId),
+    supabaseAdmin.from("practice_records").select("created_at").eq("user_id", userId),
+    supabaseAdmin.from("test_results").select("created_at").eq("user_id", userId),
+  ]);
+
+  if (logsErr) {
+    console.error("Supabase activity_logs fetch error:", logsErr.message);
+    throw new Error(`Failed to fetch activity logs: ${logsErr.message}`);
+  }
+  if (pErr) console.error("Supabase practice_records date fetch error:", pErr.message);
+  if (tErr) console.error("Supabase test_results date fetch error:", tErr.message);
+
   const existingActiveDates = new Set();
-  for (const doc of existingLogs) {
-    if (doc.isActive && ((doc.events && doc.events.length > 0) || doc.count > 0)) {
+  let todayExistingLog = null;
+  for (const doc of existingLogs || []) {
+    if (doc.date === dateStr) todayExistingLog = doc;
+    if (doc.is_active && ((Array.isArray(doc.events) && doc.events.length > 0) || (doc.count || 0) > 0 || (Array.isArray(doc.activities_done) && doc.activities_done.length > 0))) {
       existingActiveDates.add(doc.date);
     }
   }
@@ -137,69 +152,98 @@ const recordStudyActivity = async (userId, payload = {}) => {
   const wasAlreadyActiveToday = existingActiveDates.has(dateStr);
   existingActiveDates.add(dateStr);
 
-  // Also include historical PracticeRecord & TestResult dates so streaks stay accurate
-  const [practiceDates, testDates] = await Promise.all([
-    PracticeRecord.find({ userId }).select("createdAt").lean(),
-    TestResult.find({ userId }).select("createdAt").lean(),
-  ]);
-  practiceDates.forEach((p) => { if (p.createdAt) existingActiveDates.add(toDateStr(p.createdAt)); });
-  testDates.forEach((t) => { if (t.createdAt) existingActiveDates.add(toDateStr(t.createdAt)); });
+  (practiceDates || []).forEach((p) => { if (p.created_at) existingActiveDates.add(toDateStr(p.created_at)); });
+  (testDates || []).forEach((t) => { if (t.created_at) existingActiveDates.add(toDateStr(t.created_at)); });
 
   const { currentStreak, longestStreak } = calculateStreaks(existingActiveDates, dateStr);
 
   const eventObj = {
+    id: `${type}_${sourceId || eventTime.getTime()}`,
     type,
     description,
     status,
     topic,
     sourceId,
-    timestamp: eventTime,
+    timestamp: eventTime.toISOString(),
   };
 
-  // Upsert permanently by { userId, date } without ever overwriting prior events
-  const log = await ActivityLog.findOneAndUpdate(
-    { userId, date: dateStr },
-    {
-      $set: {
-        isActive: true,
-        currentStreak,
-        longestStreak,
-        lastActiveDate: dateStr,
-        inactiveDays: 0,
-      },
-      $inc: { count: 1 },
-      $push: {
-        activitiesDone: description,
-        events: eventObj,
-      },
-    },
-    { upsert: true, new: true }
-  );
+  let savedLog = null;
+  if (todayExistingLog) {
+    const prevEvents = Array.isArray(todayExistingLog.events) ? todayExistingLog.events : [];
+    const prevDone = Array.isArray(todayExistingLog.activities_done) ? todayExistingLog.activities_done : [];
+    const { data, error: updErr } = await supabaseAdmin
+      .from("activity_logs")
+      .update({
+        is_active: true,
+        current_streak: currentStreak,
+        longest_streak: longestStreak,
+        last_active_date: dateStr,
+        inactive_days: 0,
+        count: (todayExistingLog.count || 0) + 1,
+        activities_done: [...prevDone, description],
+        events: [...prevEvents, eventObj],
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", todayExistingLog.id)
+      .select()
+      .single();
+
+    if (updErr) {
+      console.error("Supabase activity_logs update error:", updErr.message);
+      throw new Error(`Failed to update activity log: ${updErr.message}`);
+    }
+    savedLog = data;
+  } else {
+    const { data, error: insErr } = await supabaseAdmin
+      .from("activity_logs")
+      .insert({
+        user_id: userId,
+        date: dateStr,
+        is_active: true,
+        current_streak: currentStreak,
+        longest_streak: longestStreak,
+        last_active_date: dateStr,
+        inactive_days: 0,
+        count: 1,
+        activities_done: [description],
+        events: [eventObj],
+        updated_at: new Date().toISOString(),
+      })
+      .select()
+      .single();
+
+    if (insErr) {
+      console.error("Supabase activity_logs insert error:", insErr.message);
+      throw new Error(`Failed to insert activity log: ${insErr.message}`);
+    }
+    savedLog = data;
+  }
 
   // Fire streak milestone notifications once per newly completed active day
   if (!wasAlreadyActiveToday) {
+    let notifMsg = null;
+    let notifType = "streak";
     if (currentStreak === 3) {
-      await Notification.create({
-        userId,
-        message: "You are on a 3 day streak! Keep it up!",
-        type: "streak",
-      });
+      notifMsg = "You are on a 3 day streak! Keep it up!";
     } else if (currentStreak === 7) {
-      await Notification.create({
-        userId,
-        message: "Amazing! 7 day streak achieved! You are on fire!",
-        type: "streak",
-      });
+      notifMsg = "Amazing! 7 day streak achieved! You are on fire!";
     } else if (currentStreak === 30) {
-      await Notification.create({
-        userId,
-        message: "Incredible! 30 day streak! You are unstoppable!",
-        type: "achievement",
-      });
+      notifMsg = "Incredible! 30 day streak! You are unstoppable!";
+      notifType = "achievement";
+    }
+    if (notifMsg) {
+      const { error: notifErr } = await supabaseAdmin
+        .from("notifications")
+        .insert({ user_id: userId, message: notifMsg, type: notifType });
+      if (notifErr) console.error("Supabase notification insert error:", notifErr.message);
     }
   }
 
-  return log;
+  return {
+    ...savedLog,
+    currentStreak: savedLog.current_streak,
+    longestStreak: savedLog.longest_streak,
+  };
 };
 
 // ─── BUILD FULL PERMANENT CONSISTENCY SUMMARY ─────────
@@ -208,24 +252,41 @@ const buildConsistencySummary = async (userId) => {
   const nowMs = now.getTime();
   const todayStr = toDateStr(now);
 
-  const [activityLogs, practiceRecords, testResults] = await Promise.all([
-    ActivityLog.find({ userId }).sort({ date: 1 }).lean(),
-    PracticeRecord.find({ userId }).sort({ createdAt: -1 }).lean(),
-    TestResult.find({ userId }).sort({ createdAt: -1 }).lean(),
+  const [
+    { data: activityLogs, error: actErr },
+    { data: practiceRecords, error: pracErr },
+    { data: testResults, error: testErr },
+  ] = await Promise.all([
+    supabaseAdmin.from("activity_logs").select("*").eq("user_id", userId).order("date", { ascending: true }),
+    supabaseAdmin.from("practice_records").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+    supabaseAdmin.from("test_results").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
   ]);
+
+  if (actErr) {
+    console.error("Supabase buildConsistencySummary activity_logs error:", actErr.message);
+    throw new Error(`Failed to fetch activity logs: ${actErr.message}`);
+  }
+  if (pracErr) {
+    console.error("Supabase buildConsistencySummary practice_records error:", pracErr.message);
+    throw new Error(`Failed to fetch practice records: ${pracErr.message}`);
+  }
+  if (testErr) {
+    console.error("Supabase buildConsistencySummary test_results error:", testErr.message);
+    throw new Error(`Failed to fetch test results: ${testErr.message}`);
+  }
 
   const seenSourceIds = new Set();
   const allEvents = [];
 
-  // 1. Collect all permanent study events stored in ActivityLog
-  for (const log of activityLogs) {
+  // 1. Collect all permanent study events stored in activity_logs
+  for (const log of activityLogs || []) {
     if (!Array.isArray(log.events)) continue;
     for (const ev of log.events) {
       if (ev.type !== "question" && ev.type !== "mock_test") continue;
       if (ev.sourceId) seenSourceIds.add(ev.sourceId);
       const ts = ev.timestamp ? new Date(ev.timestamp) : new Date(`${log.date}T12:00:00.000Z`);
       allEvents.push({
-        id: String(ev._id || `${ev.type}_${ev.sourceId || ts.getTime()}`),
+        id: String(ev.id || ev._id || `${ev.type}_${ev.sourceId || ts.getTime()}`),
         type: ev.type,
         description: ev.description,
         status: ev.status || "completed",
@@ -236,45 +297,45 @@ const buildConsistencySummary = async (userId) => {
     }
   }
 
-  // 2. Backfill any PracticeRecord not yet recorded in ActivityLog.events
-  for (const rec of practiceRecords) {
-    const sourceId = rec._id.toString();
+  // 2. Backfill any practice_records not yet recorded in activity_logs.events
+  for (const rec of practiceRecords || []) {
+    const sourceId = rec.id;
     if (seenSourceIds.has(sourceId)) continue;
     seenSourceIds.add(sourceId);
-    const ts = rec.createdAt ? new Date(rec.createdAt) : new Date();
+    const ts = rec.created_at ? new Date(rec.created_at) : new Date();
     allEvents.push({
       id: `practice_${sourceId}`,
       type: "question",
       description: formatQuestionDescription(
-        rec.questionId,
+        rec.question_id,
         rec.topic,
-        rec.isCorrect,
+        rec.is_correct,
         rec.difficulty
       ),
-      status: rec.isCorrect ? "correct" : "wrong",
+      status: rec.is_correct ? "correct" : "wrong",
       topic: rec.topic || "Practice",
       timestamp: ts,
       date: toDateStr(ts),
     });
   }
 
-  // 3. Backfill any TestResult not yet recorded in ActivityLog.events
-  for (const test of testResults) {
-    const sourceId = test.testId || test._id.toString();
+  // 3. Backfill any test_results not yet recorded in activity_logs.events
+  for (const test of testResults || []) {
+    const sourceId = test.test_id || test.id;
     if (seenSourceIds.has(sourceId)) continue;
     seenSourceIds.add(sourceId);
-    const ts = test.createdAt ? new Date(test.createdAt) : new Date();
+    const ts = test.created_at ? new Date(test.created_at) : new Date();
     allEvents.push({
       id: `test_${sourceId}`,
       type: "mock_test",
       description: formatMockTestDescription(
-        "",
+        test.company || "",
         test.score,
-        test.totalQuestions,
+        test.total_questions,
         test.accuracy
       ),
       status: "completed",
-      topic: "Mock Test",
+      topic: test.company || "Mock Test",
       timestamp: ts,
       date: toDateStr(ts),
     });
@@ -396,9 +457,27 @@ exports.getNotifications = async (req, res) => {
   try {
     const userId = req.userId;
 
-    const notifications = await Notification.find({ userId })
-      .sort({ createdAt: -1 })
+    const { data, error } = await supabaseAdmin
+      .from("notifications")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
       .limit(20);
+
+    if (error) {
+      console.error("Supabase getNotifications error:", error.message);
+      return res.status(500).json({ message: "Failed to fetch notifications", error: error.message });
+    }
+
+    const notifications = (data || []).map((n) => ({
+      _id: n.id,
+      id: n.id,
+      userId: n.user_id,
+      message: n.message,
+      type: n.type,
+      isRead: Boolean(n.is_read),
+      createdAt: n.created_at,
+    }));
 
     const unreadCount = notifications.filter((n) => !n.isRead).length;
 
@@ -416,10 +495,16 @@ exports.markAsRead = async (req, res) => {
   try {
     const { notificationId } = req.params;
 
-    await Notification.findOneAndUpdate(
-      { _id: notificationId, userId: req.userId },
-      { isRead: true }
-    );
+    const { error } = await supabaseAdmin
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("id", notificationId)
+      .eq("user_id", req.userId);
+
+    if (error) {
+      console.error("Supabase markAsRead error:", error.message);
+      return res.status(500).json({ message: "Failed to update notification", error: error.message });
+    }
 
     res.status(200).json({ message: "Notification marked as read" });
   } catch (error) {

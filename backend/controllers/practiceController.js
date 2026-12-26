@@ -1,4 +1,4 @@
-const PracticeRecord = require("../models/PracticeRecord");
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
 const { awardXP } = require("./xpController");
 const { recordStudyActivity, formatQuestionDescription } = require("./consistencyController");
@@ -178,8 +178,42 @@ const buildCurriculumPayload = (track, progressMap) => {
   };
 };
 
+const mapPracticeRow = (r) => ({
+  _id: r.id,
+  id: r.id,
+  userId: r.user_id,
+  questionId: r.question_id,
+  track: r.track || null,
+  topic: r.topic,
+  type: r.type,
+  isCorrect: Boolean(r.is_correct),
+  status: r.status || (r.is_correct ? "solved" : "attempted"),
+  verdict: r.verdict || null,
+  language: r.language || null,
+  code: r.code || null,
+  passedTests: r.passed_tests ?? null,
+  totalTests: r.total_tests ?? null,
+  scorePercent: r.score_percent ?? null,
+  timeTaken: r.time_taken || 0,
+  userAnswer: r.user_answer || "",
+  correctAnswer: r.correct_answer || "",
+  difficulty: r.difficulty || null,
+  createdAt: r.created_at,
+});
+
 const getUserProgressMap = async (userId, allowedIds = null) => {
-  const records = await PracticeRecord.find({ userId }).sort({ createdAt: -1 }).lean();
+  const { data, error } = await supabaseAdmin
+    .from("practice_records")
+    .select("*")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    console.error("Supabase getUserProgressMap error:", error.message);
+    throw new Error(`Failed to fetch practice records: ${error.message}`);
+  }
+
+  const records = (data || []).map(mapPracticeRow);
   const filteredRecords = allowedIds
     ? records.filter((r) => allowedIds.has(r.questionId))
     : records;
@@ -424,11 +458,19 @@ exports.submitAnswer = async (req, res) => {
       });
     }
 
-    const alreadySolved = await PracticeRecord.exists({
-      userId,
-      questionId,
-      $or: [{ isCorrect: true }, { status: "solved" }],
-    });
+    const { data: solvedRows, error: solvedErr } = await supabaseAdmin
+      .from("practice_records")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("question_id", questionId)
+      .or("is_correct.eq.true,status.eq.solved")
+      .limit(1);
+
+    if (solvedErr) {
+      console.error("Supabase alreadySolved check error:", solvedErr.message);
+      throw new Error(`Failed to check practice status: ${solvedErr.message}`);
+    }
+    const alreadySolved = Array.isArray(solvedRows) && solvedRows.length > 0;
 
     let isCorrect = false;
     let verdict = "Wrong Answer";
@@ -484,25 +526,39 @@ exports.submitAnswer = async (req, res) => {
       };
     }
 
-    const record = await PracticeRecord.create({
-      userId,
-      questionId: question.id,
-      track: track.id,
-      topic: question.topic,
-      type: question.type,
-      isCorrect,
-      status: isCorrect ? "solved" : "attempted",
-      verdict,
-      language: question.type === "coding" ? language : undefined,
-      code: question.type === "coding" ? (code || "").slice(0, 8000) : undefined,
-      passedTests: extraResponse.passedTests,
-      totalTests: extraResponse.totalTests,
-      scorePercent: extraResponse.scorePercent,
-      timeTaken: Number(timeTaken) || 0,
-      userAnswer: userAnswerText,
-      correctAnswer: correctAnswerText,
-      difficulty: question.difficulty,
-    });
+    const { data: insertedRecord, error: insertErr } = await supabaseAdmin
+      .from("practice_records")
+      .insert({
+        user_id: userId,
+        question_id: question.id,
+        track: track.id,
+        topic: question.topic,
+        type: question.type,
+        is_correct: isCorrect,
+        status: isCorrect ? "solved" : "attempted",
+        verdict,
+        language: question.type === "coding" ? language : null,
+        code: question.type === "coding" ? (code || "").slice(0, 8000) : null,
+        passed_tests: extraResponse.passedTests ?? null,
+        total_tests: extraResponse.totalTests ?? null,
+        score_percent: extraResponse.scorePercent ?? null,
+        time_taken: Number(timeTaken) || 0,
+        user_answer: userAnswerText,
+        correct_answer: correctAnswerText,
+        difficulty: question.difficulty,
+      })
+      .select()
+      .single();
+
+    if (insertErr || !insertedRecord) {
+      console.error("Supabase practice_records insert error:", insertErr?.message);
+      return res.status(500).json({
+        message: "Failed to save practice submission to database",
+        error: insertErr?.message,
+      });
+    }
+
+    const record = mapPracticeRow(insertedRecord);
 
     if (isCorrect) {
       try {
@@ -516,7 +572,7 @@ exports.submitAnswer = async (req, res) => {
           ),
           status: "correct",
           topic: question.topic,
-          sourceId: record._id.toString(),
+          sourceId: record.id,
           timestamp: record.createdAt,
         });
       } catch (logErr) {
@@ -526,18 +582,28 @@ exports.submitAnswer = async (req, res) => {
 
     let xpResult = null;
     if (!alreadySolved) {
-      const totalRecords = await PracticeRecord.countDocuments({ userId });
-      const correctRecords = await PracticeRecord.countDocuments({ userId, isCorrect: true });
-      const practiceAccuracy = totalRecords > 0 ? Math.round((correctRecords / totalRecords) * 100) : 0;
+      const { count: totalRecords } = await supabaseAdmin
+        .from("practice_records")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId);
+      const { count: correctRecords } = await supabaseAdmin
+        .from("practice_records")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId)
+        .eq("is_correct", true);
+
+      const safeTotal = totalRecords || 0;
+      const safeCorrect = correctRecords || 0;
+      const practiceAccuracy = safeTotal > 0 ? Math.round((safeCorrect / safeTotal) * 100) : 0;
 
       const xpAction = isCorrect ? "PRACTICE_CORRECT" : "PRACTICE_WRONG";
       xpResult = await awardXP(userId, xpAction, {
         description: `${isCorrect ? "Solved" : "Attempted"} ${question.topic} ${question.type}: ${question.question.slice(0, 40)}`,
-        totalSolved: correctRecords,
+        totalSolved: safeCorrect,
         practiceAccuracy,
       });
 
-      if (totalRecords === 1) {
+      if (safeTotal === 1) {
         await awardXP(userId, "FIRST_PRACTICE", { description: "First practice question attempted" });
       }
     }
@@ -620,9 +686,7 @@ exports.getTopicAnalysis = async (req, res) => {
     const userId = req.userId;
     const track = await getAuthorizedTrack(userId);
     const allowedIds = new Set(track.questions.map((q) => q.id));
-    const records = (await PracticeRecord.find({ userId }).lean()).filter((r) =>
-      allowedIds.has(r.questionId)
-    );
+    const { records } = await getUserProgressMap(userId, allowedIds);
     if (records.length === 0) return res.status(200).json({ topicAnalysis: [] });
 
     const topicAnalysis = buildTopicAnalysis(records);

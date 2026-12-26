@@ -1,5 +1,5 @@
 const cron = require("node-cron");
-const Notification = require("../models/Notification");
+const { supabaseAdmin } = require("./supabase");
 const { getProfilesByFilter } = require("./profile");
 const {
   buildConsistencySummary,
@@ -37,29 +37,33 @@ const startCronJobs = () => {
         if (!wasActiveYesterday) {
           const missedDays = diffCalendarDays(summary.lastActiveDate, today) - 1;
 
-          const startOfDay = new Date(`${today}T00:00:00.000Z`);
-          const alreadySentToday = await Notification.exists({
-            userId,
-            type: "warning",
-            createdAt: { $gte: startOfDay },
-          });
+          const startOfDay = `${today}T00:00:00.000Z`;
+          const { data: existingNotifs } = await supabaseAdmin
+            .from("notifications")
+            .select("id")
+            .eq("user_id", userId)
+            .eq("type", "warning")
+            .gte("created_at", startOfDay)
+            .limit(1);
+
+          const alreadySentToday = Array.isArray(existingNotifs) && existingNotifs.length > 0;
 
           if (!alreadySentToday) {
             if (missedDays === 1) {
-              await Notification.create({
-                userId,
+              await supabaseAdmin.from("notifications").insert({
+                user_id: userId,
                 message: "You missed yesterday's task. Stay consistent to reach your goal!",
                 type: "warning",
               });
             } else if (missedDays === 3) {
-              await Notification.create({
-                userId,
+              await supabaseAdmin.from("notifications").insert({
+                user_id: userId,
                 message: "You have been inactive for 3 days. Don't break your momentum!",
                 type: "warning",
               });
             } else if (missedDays === 7) {
-              await Notification.create({
-                userId,
+              await supabaseAdmin.from("notifications").insert({
+                user_id: userId,
                 message: "7 days inactive! Your goal is still waiting. Come back and start fresh!",
                 type: "warning",
               });

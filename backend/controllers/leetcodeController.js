@@ -1,5 +1,6 @@
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById, updateProfileById } = require("../config/profile");
-const Roadmap = require("../models/Roadmap");
+const { mapRoadmapRow } = require("./roadmapController");
 
 // LeetCode public GraphQL API — no auth needed for public profiles
 const LEETCODE_API = "https://leetcode.com/graphql";
@@ -138,7 +139,12 @@ exports.getLeetCodeStats = async (req, res) => {
       .map(s => s.titleSlug);
 
     // auto sync with phase-wise roadmap
-    const roadmap = await Roadmap.findOne({ userId });
+    const { data: roadmapRow } = await supabaseAdmin
+      .from("roadmaps")
+      .select("*")
+      .eq("user_id", userId)
+      .maybeSingle();
+    const roadmap = mapRoadmapRow(roadmapRow);
     let autoMarked = 0;
     if (roadmap && Array.isArray(roadmap.phases)) {
       roadmap.phases.forEach(phase => {
@@ -150,15 +156,18 @@ exports.getLeetCodeStats = async (req, res) => {
             });
             if (hasMatch) {
               topic.status = "completed";
-              topic.updatedAt = new Date();
+              topic.updatedAt = new Date().toISOString();
               autoMarked++;
             }
           }
         });
       });
       if (autoMarked > 0) {
-        roadmap.markModified("phases");
-        await roadmap.save();
+        const { error: updErr } = await supabaseAdmin
+          .from("roadmaps")
+          .update({ phases: roadmap.phases, updated_at: new Date().toISOString() })
+          .eq("user_id", userId);
+        if (updErr) console.error("Supabase leetcode roadmap sync error:", updErr.message);
       }
     }
 

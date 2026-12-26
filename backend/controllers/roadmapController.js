@@ -1,5 +1,5 @@
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
-const Roadmap = require("../models/Roadmap");
 const {
   TARGET_TIME_META,
   CURRENT_LEVEL_META,
@@ -7,8 +7,25 @@ const {
   buildPhasesForProfile,
 } = require("../config/roadmapBlueprint");
 
+const mapRoadmapRow = (row) => {
+  if (!row) return null;
+  return {
+    _id: row.id,
+    id: row.id,
+    userId: row.user_id,
+    targetRole: row.target_role,
+    targetCompany: row.target_company,
+    targetTime: row.target_time,
+    currentLevel: row.current_level,
+    targetGoal: row.target_goal,
+    phases: Array.isArray(row.phases) ? row.phases : [],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
+
 const computeRoadmapMetrics = (roadmapDoc) => {
-  const obj = typeof roadmapDoc.toObject === "function" ? roadmapDoc.toObject() : roadmapDoc;
+  const obj = roadmapDoc && roadmapDoc.user_id ? mapRoadmapRow(roadmapDoc) : roadmapDoc;
   const rawPhases = Array.isArray(obj.phases) ? obj.phases : [];
 
   let totalTopics = 0;
@@ -71,7 +88,18 @@ exports.generateRoadmap = async (req, res) => {
     const built = buildPhasesForProfile({ targetTime, currentLevel, targetGoal });
 
     // Optionally carry over existing topic statuses when regenerating
-    const existing = await Roadmap.findOne({ userId });
+    const { data: existingRow, error: existingErr } = await supabaseAdmin
+      .from("roadmaps")
+      .select("*")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (existingErr) {
+      console.error("Supabase roadmaps fetch error:", existingErr.message);
+      throw new Error(`Failed to fetch existing roadmap: ${existingErr.message}`);
+    }
+
+    const existing = mapRoadmapRow(existingRow);
     if (preserveProgress && existing && Array.isArray(existing.phases)) {
       const statusMap = new Map();
       existing.phases.forEach((p) => {
@@ -88,31 +116,38 @@ exports.generateRoadmap = async (req, res) => {
       });
     }
 
-    const roadmap = await Roadmap.findOneAndUpdate(
-      { userId },
-      {
-        $set: {
-          userId,
-          targetRole: user?.targetRole || "SWE",
-          targetCompany: user?.targetCompany || TARGET_GOAL_META[built.targetGoal]?.label || "Product-Based",
-          targetTime: built.targetTime,
-          currentLevel: built.currentLevel,
-          targetGoal: built.targetGoal,
-          phases: built.phases,
-        },
-        $unset: {
-          plan: "",
-          totalDays: "",
-          level: "",
-          background: "",
-        },
-      },
-      { upsert: true, new: true }
-    );
+    const payload = {
+      user_id: userId,
+      target_role: user?.targetRole || "SWE",
+      target_company: user?.targetCompany || TARGET_GOAL_META[built.targetGoal]?.label || "Product-Based",
+      target_time: built.targetTime,
+      current_level: built.currentLevel,
+      target_goal: built.targetGoal,
+      phases: built.phases,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data: savedRow, error: saveErr } = existingRow
+      ? await supabaseAdmin
+          .from("roadmaps")
+          .update(payload)
+          .eq("user_id", userId)
+          .select()
+          .single()
+      : await supabaseAdmin
+          .from("roadmaps")
+          .insert(payload)
+          .select()
+          .single();
+
+    if (saveErr || !savedRow) {
+      console.error("Supabase roadmaps save error:", saveErr?.message);
+      return res.status(500).json({ message: "Failed to save roadmap", error: saveErr?.message });
+    }
 
     res.status(201).json({
       message: "Personalized phase-wise roadmap generated",
-      roadmap: computeRoadmapMetrics(roadmap),
+      roadmap: computeRoadmapMetrics(savedRow),
     });
   } catch (error) {
     console.error("Roadmap generation error:", error);
@@ -123,10 +158,22 @@ exports.generateRoadmap = async (req, res) => {
 // ─── GET MY ROADMAP ───────────────────────────────────
 exports.getRoadmap = async (req, res) => {
   try {
-    const roadmap = await Roadmap.findOne({ userId: req.userId });
-    if (!roadmap) {
+    const { data: roadmapRow, error } = await supabaseAdmin
+      .from("roadmaps")
+      .select("*")
+      .eq("user_id", req.userId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("Supabase getRoadmap error:", error.message);
+      return res.status(500).json({ message: "Failed to load roadmap", error: error.message });
+    }
+
+    if (!roadmapRow) {
       return res.status(200).json({ roadmap: null, legacyDetected: false });
     }
+
+    const roadmap = mapRoadmapRow(roadmapRow);
 
     // Legacy day-by-day roadmap detected -> ask user to generate the new phase-wise roadmap
     if (!Array.isArray(roadmap.phases) || roadmap.phases.length === 0) {
@@ -155,7 +202,18 @@ exports.updateTopicStatus = async (req, res) => {
       });
     }
 
-    const roadmap = await Roadmap.findOne({ userId });
+    const { data: roadmapRow, error: fetchErr } = await supabaseAdmin
+      .from("roadmaps")
+      .select("*")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      console.error("Supabase updateTopicStatus fetch error:", fetchErr.message);
+      return res.status(500).json({ message: "Failed to fetch roadmap", error: fetchErr.message });
+    }
+
+    const roadmap = mapRoadmapRow(roadmapRow);
     if (!roadmap || !Array.isArray(roadmap.phases) || roadmap.phases.length === 0) {
       return res.status(404).json({ message: "Phase-wise roadmap not found. Generate one first." });
     }
@@ -165,7 +223,7 @@ exports.updateTopicStatus = async (req, res) => {
       const topic = (phase.topics || []).find((t) => t.id === topicId);
       if (topic) {
         topic.status = status;
-        topic.updatedAt = new Date();
+        topic.updatedAt = new Date().toISOString();
         foundTopic = topic;
         break;
       }
@@ -175,12 +233,24 @@ exports.updateTopicStatus = async (req, res) => {
       return res.status(404).json({ message: "Topic not found in your roadmap" });
     }
 
-    roadmap.markModified("phases");
-    await roadmap.save();
+    const { data: updatedRow, error: updErr } = await supabaseAdmin
+      .from("roadmaps")
+      .update({
+        phases: roadmap.phases,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_id", userId)
+      .select()
+      .single();
+
+    if (updErr || !updatedRow) {
+      console.error("Supabase updateTopicStatus save error:", updErr?.message);
+      return res.status(500).json({ message: "Failed to save topic status", error: updErr?.message });
+    }
 
     res.status(200).json({
       message: "Topic status updated",
-      roadmap: computeRoadmapMetrics(roadmap),
+      roadmap: computeRoadmapMetrics(updatedRow),
     });
   } catch (error) {
     res.status(500).json({ message: "Server error", error: error.message });
@@ -188,3 +258,4 @@ exports.updateTopicStatus = async (req, res) => {
 };
 
 exports.computeRoadmapMetrics = computeRoadmapMetrics;
+exports.mapRoadmapRow = mapRoadmapRow;

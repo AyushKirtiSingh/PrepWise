@@ -1,6 +1,5 @@
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
-const TestResult = require("../models/TestResult");
-const Roadmap = require("../models/Roadmap");
 const { getTrackConfig } = require("../config/practiceCurriculum");
 const { getMockScheduleForTrack } = require("../config/mockTestSchedule");
 const {
@@ -10,7 +9,7 @@ const {
   buildTopicAnalysis,
   buildPracticeStats,
 } = require("./practiceController");
-const { computeRoadmapMetrics } = require("./roadmapController");
+const { computeRoadmapMetrics, mapRoadmapRow } = require("./roadmapController");
 const { buildConsistencySummary } = require("./consistencyController");
 
 const getLatestUnlockedWeek = (schedule, nowMs) => {
@@ -40,12 +39,52 @@ exports.getDashboard = async (req, res) => {
     const nowMs = Date.now();
 
     // 2. Fetch all persisted sources in parallel
-    const [practiceData, allUserTests, roadmapDoc, consistency] = await Promise.all([
+    const [practiceData, testRes, roadmapRes, consistency] = await Promise.all([
       getUserProgressMap(userId, allowedQuestionIds),
-      TestResult.find({ userId }).sort({ createdAt: -1 }).lean(),
-      Roadmap.findOne({ userId }),
+      supabaseAdmin
+        .from("test_results")
+        .select("*")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin
+        .from("roadmaps")
+        .select("*")
+        .eq("user_id", userId)
+        .maybeSingle(),
       buildConsistencySummary(userId),
     ]);
+
+    if (testRes.error) {
+      console.error("Supabase dashboard test_results error:", testRes.error.message);
+      throw new Error(`Failed to fetch test results: ${testRes.error.message}`);
+    }
+    if (roadmapRes.error) {
+      console.error("Supabase dashboard roadmaps error:", roadmapRes.error.message);
+      throw new Error(`Failed to fetch roadmap: ${roadmapRes.error.message}`);
+    }
+
+    const allUserTests = (testRes.data || []).map((r) => ({
+      _id: r.id,
+      id: r.id,
+      userId: r.user_id,
+      testId: r.test_id,
+      mockTestId: r.mock_test_id || null,
+      week: r.week ?? null,
+      company: r.company || null,
+      title: r.title || null,
+      isPastTest: Boolean(r.is_past_test),
+      score: r.score,
+      totalQuestions: r.total_questions,
+      accuracy: Number(r.accuracy),
+      timeTaken: r.time_taken || 0,
+      topicBreakdown: Array.isArray(r.topic_breakdown) ? r.topic_breakdown : [],
+      typeBreakdown: Array.isArray(r.type_breakdown) ? r.type_breakdown : [],
+      level: r.level || "beginner",
+      feedback: r.feedback || "",
+      readinessScore: r.readiness_score ?? 0,
+      createdAt: r.created_at,
+    }));
+    const roadmapDoc = mapRoadmapRow(roadmapRes.data);
 
     // 3. Practice Arena stats (strictly scoped to user's assigned role)
     const { progressMap, records: practiceRecords } = practiceData;

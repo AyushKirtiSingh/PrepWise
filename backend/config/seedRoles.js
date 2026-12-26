@@ -1,8 +1,6 @@
-const mongoose = require("mongoose");
 const dotenv = require("dotenv");
-const RoleRequirement = require("../models/RoleRequirement");
-
 dotenv.config();
+const { supabaseAdmin } = require("./supabase");
 
 const roles = [
   {
@@ -49,11 +47,27 @@ const roles = [
 
 const seedRoles = async () => {
   try {
-    await mongoose.connect(process.env.MONGO_URI);
-    console.log("MongoDB connected");
-    await RoleRequirement.deleteMany({});
+    const { error: delErr } = await supabaseAdmin
+      .from("role_requirements")
+      .delete()
+      .neq("id", "00000000-0000-0000-0000-000000000000");
+    if (delErr) throw new Error(delErr.message);
     console.log("Cleared existing role requirements");
-    await RoleRequirement.insertMany(roles);
+
+    const rows = roles.map((r) => ({
+      company: r.company,
+      role: r.role,
+      required_degrees: r.requiredDegrees,
+      required_skills: r.requiredSkills,
+      min_cgpa: r.minCGPA,
+      background: r.background,
+    }));
+
+    const { error: insErr } = await supabaseAdmin
+      .from("role_requirements")
+      .insert(rows);
+    if (insErr) throw new Error(insErr.message);
+
     console.log("Role requirements seeded successfully");
     process.exit(0);
   } catch (error) {

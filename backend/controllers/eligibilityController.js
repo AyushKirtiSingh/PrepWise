@@ -1,5 +1,5 @@
+const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
-const RoleRequirement = require("../models/RoleRequirement");
 
 exports.checkEligibility = async (req, res) => {
   try {
@@ -8,15 +8,27 @@ exports.checkEligibility = async (req, res) => {
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
-    const roleReq = await RoleRequirement.findOne({
-      company: user.targetCompany,
-      role: user.targetRole,
-    });
-    if (!roleReq) {
+    const { data: roleRow, error: roleErr } = await supabaseAdmin
+      .from("role_requirements")
+      .select("*")
+      .eq("company", user.targetCompany)
+      .eq("role", user.targetRole)
+      .maybeSingle();
+
+    if (roleErr) {
+      console.error("Supabase role_requirements fetch error:", roleErr.message);
+      return res.status(500).json({ message: "Failed to fetch role requirements", error: roleErr.message });
+    }
+    if (!roleRow) {
       return res.status(404).json({
         message: "Role requirements not found for this company and role",
       });
     }
+    const roleReq = {
+      ...roleRow,
+      requiredDegrees: roleRow.required_degrees || [],
+      requiredSkills: roleRow.required_skills || [],
+    };
     const isDegreeEligible = roleReq.requiredDegrees.includes(user.degree);
     const isBackgroundEligible =
       roleReq.background === "any" || roleReq.background === user.background;
@@ -35,14 +47,22 @@ exports.checkEligibility = async (req, res) => {
       isDegreeEligible && isBackgroundEligible && missingSkills.length === 0;
     let alternativeRoles = [];
     if (!isEligible) {
-      alternativeRoles = await RoleRequirement.find({
-        requiredDegrees: user.degree,
-        background: { $in: [user.background, "any"] },
-      }).select("company role requiredSkills");
-      alternativeRoles = alternativeRoles.filter(
-        (r) =>
-          !(r.company === user.targetCompany && r.role === user.targetRole)
-      );
+      const { data: altRows } = await supabaseAdmin
+        .from("role_requirements")
+        .select("company, role, required_skills")
+        .contains("required_degrees", [user.degree])
+        .in("background", [user.background, "any"]);
+
+      alternativeRoles = (altRows || [])
+        .map((r) => ({
+          company: r.company,
+          role: r.role,
+          requiredSkills: r.required_skills || [],
+        }))
+        .filter(
+          (r) =>
+            !(r.company === user.targetCompany && r.role === user.targetRole)
+        );
     }
     res.status(200).json({
       isEligible,
