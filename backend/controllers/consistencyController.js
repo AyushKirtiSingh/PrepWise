@@ -202,23 +202,30 @@ const recordStudyActivity = async (userId, payload = {}) => {
     }
     savedLog = data;
   } else {
-    const { data, error: insErr } = await supabaseAdmin
-      .from("activity_logs")
-      .insert({
-        user_id: userId,
-        date: dateStr,
-        is_active: true,
-        current_streak: currentStreak,
-        longest_streak: longestStreak,
-        last_active_date: dateStr,
-        inactive_days: 0,
-        count: 1,
-        activities_done: [description],
-        events: [eventObj],
-        updated_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
+    const insertPayload = {
+      user_id: userId,
+      date: dateStr,
+      is_active: true,
+      current_streak: currentStreak,
+      longest_streak: longestStreak,
+      last_active_date: dateStr,
+      inactive_days: 0,
+      count: 1,
+      activities_done: [description],
+      events: [eventObj],
+      updated_at: new Date().toISOString(),
+    };
+    const { data, error: insErr } = await writeWithSchemaFallback(
+      (payload) =>
+        supabaseAdmin
+          .from("activity_logs")
+          .insert(payload)
+          .select()
+          .single(),
+      insertPayload,
+      ["user_id", "date", "is_active"],
+      "activity_logs"
+    );
 
     if (insErr) {
       console.error("Supabase activity_logs insert error:", insErr.message);
