@@ -459,19 +459,19 @@ exports.submitAnswer = async (req, res) => {
       });
     }
 
-    const { data: solvedRows, error: solvedErr } = await supabaseAdmin
+    const { data: existingQuestionRows, error: solvedErr } = await supabaseAdmin
       .from("practice_records")
-      .select("id")
+      .select("*")
       .eq("user_id", userId)
-      .eq("question_id", questionId)
-      .or("is_correct.eq.true,status.eq.solved")
-      .limit(1);
+      .eq("question_id", questionId);
 
     if (solvedErr) {
       console.error("Supabase alreadySolved check error:", solvedErr.message);
       throw new Error(`Failed to check practice status: ${solvedErr.message}`);
     }
-    const alreadySolved = Array.isArray(solvedRows) && solvedRows.length > 0;
+    const alreadySolved = (existingQuestionRows || []).some((row) =>
+      isRecordSolved(mapPracticeRow(row))
+    );
 
     let isCorrect = false;
     let verdict = "Wrong Answer";
