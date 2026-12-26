@@ -11,6 +11,7 @@ const {
 } = require("./practiceController");
 const { computeRoadmapMetrics, mapRoadmapRow } = require("./roadmapController");
 const { buildConsistencySummary } = require("./consistencyController");
+const { extractMockTestId } = require("../utils/supabaseCompat");
 
 const getLatestUnlockedWeek = (schedule, nowMs) => {
   let latest = 0;
@@ -68,7 +69,7 @@ exports.getDashboard = async (req, res) => {
       id: r.id,
       userId: r.user_id,
       testId: r.test_id,
-      mockTestId: r.mock_test_id || null,
+      mockTestId: r.mock_test_id || extractMockTestId(r.test_id) || null,
       week: r.week ?? null,
       company: r.company || null,
       title: r.title || null,
