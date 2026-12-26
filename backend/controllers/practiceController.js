@@ -527,29 +527,32 @@ exports.submitAnswer = async (req, res) => {
       };
     }
 
-    const { data: insertedRecord, error: insertErr } = await supabaseAdmin
-      .from("practice_records")
-      .insert({
-        user_id: userId,
-        question_id: question.id,
-        track: track.id,
-        topic: question.topic,
-        type: question.type,
-        is_correct: isCorrect,
-        status: isCorrect ? "solved" : "attempted",
-        verdict,
-        language: question.type === "coding" ? language : null,
-        code: question.type === "coding" ? (code || "").slice(0, 8000) : null,
-        passed_tests: extraResponse.passedTests ?? null,
-        total_tests: extraResponse.totalTests ?? null,
-        score_percent: extraResponse.scorePercent ?? null,
-        time_taken: Number(timeTaken) || 0,
-        user_answer: userAnswerText,
-        correct_answer: correctAnswerText,
-        difficulty: question.difficulty,
-      })
-      .select()
-      .single();
+    const practicePayload = {
+      user_id: userId,
+      question_id: question.id,
+      track: track.id,
+      topic: question.topic,
+      type: question.type,
+      is_correct: isCorrect,
+      status: isCorrect ? "solved" : "attempted",
+      verdict,
+      language: question.type === "coding" ? language : null,
+      code: question.type === "coding" ? (code || "").slice(0, 8000) : null,
+      passed_tests: extraResponse.passedTests ?? null,
+      total_tests: extraResponse.totalTests ?? null,
+      score_percent: extraResponse.scorePercent ?? null,
+      time_taken: Number(timeTaken) || 0,
+      user_answer: userAnswerText,
+      correct_answer: correctAnswerText,
+      difficulty: question.difficulty,
+    };
+
+    const { data: insertedRecord, error: insertErr } = await writeWithSchemaFallback(
+      (payload) => supabaseAdmin.from("practice_records").insert(payload).select().single(),
+      practicePayload,
+      ["user_id", "question_id", "topic", "type", "is_correct"],
+      "practice_records"
+    );
 
     if (insertErr || !insertedRecord) {
       console.error("Supabase practice_records insert error:", insertErr?.message);
