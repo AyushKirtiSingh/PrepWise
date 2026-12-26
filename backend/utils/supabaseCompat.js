@@ -58,3 +58,43 @@ const rememberMissing = (cacheKey, cols) => {
     expiresAt: Date.now() + CACHE_TTL_MS,
   });
 };
+
+const writeWithSchemaFallback = async (runQuery, fullPayload, requiredKeys = [], cacheKey = null) => {
+  const requiredSet = new Set(requiredKeys);
+  const currentPayload = { ...fullPayload };
+  const dropped = [];
+
+  for (const col of getCachedMissing(cacheKey)) {
+    if (!requiredSet.has(col) && col in currentPayload) {
+      delete currentPayload[col];
+      dropped.push(col);
+    }
+  }
+
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const result = await runQuery(currentPayload);
+    if (!result.error) {
+      if (dropped.length > 0) {
+        rememberMissing(cacheKey, dropped);
+        console.warn(
+          `[Supabase schema compat] Saved without optional column(s): ${dropped.join(", ")}. Run backend/supabase_migration.sql in Supabase SQL Editor to enable full metadata.`
+        );
+      }
+      return { ...result, droppedColumns: dropped };
+    }
+
+    if (!isMissingColumnError(result.error)) {
+      return { ...result, droppedColumns: dropped };
+    }
+
+    const col = extractMissingColumn(result.error);
+    if (!col || requiredSet.has(col) || !(col in currentPayload)) {
+      return { ...result, droppedColumns: dropped };
+    }
+
+    delete currentPayload[col];
+    dropped.push(col);
+  }
+
+  return await runQuery(currentPayload);
+};
