@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require("../config/supabase");
 const questionBank = require("../config/questionBank");
 const { practiceCurriculum } = require("../config/practiceCurriculum");
+const { writeWithSchemaFallback } = require("../utils/supabaseCompat");
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const DAYS_IN_YEAR = 365;
@@ -171,22 +172,29 @@ const recordStudyActivity = async (userId, payload = {}) => {
   if (todayExistingLog) {
     const prevEvents = Array.isArray(todayExistingLog.events) ? todayExistingLog.events : [];
     const prevDone = Array.isArray(todayExistingLog.activities_done) ? todayExistingLog.activities_done : [];
-    const { data, error: updErr } = await supabaseAdmin
-      .from("activity_logs")
-      .update({
-        is_active: true,
-        current_streak: currentStreak,
-        longest_streak: longestStreak,
-        last_active_date: dateStr,
-        inactive_days: 0,
-        count: (todayExistingLog.count || 0) + 1,
-        activities_done: [...prevDone, description],
-        events: [...prevEvents, eventObj],
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", todayExistingLog.id)
-      .select()
-      .single();
+    const updatePayload = {
+      is_active: true,
+      current_streak: currentStreak,
+      longest_streak: longestStreak,
+      last_active_date: dateStr,
+      inactive_days: 0,
+      count: (todayExistingLog.count || 0) + 1,
+      activities_done: [...prevDone, description],
+      events: [...prevEvents, eventObj],
+      updated_at: new Date().toISOString(),
+    };
+    const { data, error: updErr } = await writeWithSchemaFallback(
+      (payload) =>
+        supabaseAdmin
+          .from("activity_logs")
+          .update(payload)
+          .eq("id", todayExistingLog.id)
+          .select()
+          .single(),
+      updatePayload,
+      ["is_active"],
+      "activity_logs"
+    );
 
     if (updErr) {
       console.error("Supabase activity_logs update error:", updErr.message);
