@@ -7,6 +7,7 @@ const {
   getTrackConfig,
 } = require("../config/practiceCurriculum");
 const { runCode } = require("../utils/codeRunner");
+const { writeWithSchemaFallback } = require("../utils/supabaseCompat");
 
 const questionById = new Map(allPracticeQuestions.map((q) => [q.id, q]));
 
