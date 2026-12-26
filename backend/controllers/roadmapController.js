@@ -265,15 +265,30 @@ exports.updateTopicStatus = async (req, res) => {
       return res.status(404).json({ message: "Topic not found in your roadmap" });
     }
 
-    const { data: updatedRow, error: updErr } = await supabaseAdmin
-      .from("roadmaps")
-      .update({
+    const planPayload = {
+      version: "phase_v1",
+      targetTime: roadmap.targetTime,
+      currentLevel: roadmap.currentLevel,
+      targetGoal: roadmap.targetGoal,
+      phases: roadmap.phases,
+    };
+
+    const { data: updatedRow, error: updErr } = await writeWithSchemaFallback(
+      (data) =>
+        supabaseAdmin
+          .from("roadmaps")
+          .update(data)
+          .eq("user_id", userId)
+          .select()
+          .single(),
+      {
+        plan: planPayload,
         phases: roadmap.phases,
         updated_at: new Date().toISOString(),
-      })
-      .eq("user_id", userId)
-      .select()
-      .single();
+      },
+      ["updated_at"],
+      "roadmaps"
+    );
 
     if (updErr || !updatedRow) {
       console.error("Supabase updateTopicStatus save error:", updErr?.message);
