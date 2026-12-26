@@ -658,7 +658,8 @@ exports.submitAnswer = async (req, res) => {
       ...extraResponse,
     });
   } catch (error) {
-    res.status(500).json({ message: "Server error", error: error.message });
+    console.error("submitAnswer error:", error);
+    res.status(500).json({ message: error.message || "Server error", error: error.message });
   }
 };
 
