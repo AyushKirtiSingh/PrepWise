@@ -510,28 +510,31 @@ exports.submitTest = async (req, res) => {
     const readinessScore = Math.min(Math.round(accuracy * 0.75 + timeBonus * 25), 100);
 
     const attemptId = `test_${Date.now()}_${scheduledTest.id}`;
-    const { data: insertedTest, error: insertErr } = await supabaseAdmin
-      .from("test_results")
-      .insert({
-        user_id: userId,
-        test_id: attemptId,
-        mock_test_id: scheduledTest.id,
-        week: scheduledTest.week,
-        company: scheduledTest.company,
-        title: scheduledTest.title,
-        is_past_test: status === "past",
-        score,
-        total_questions: totalQuestions,
-        accuracy,
-        time_taken: safeTimeTaken,
-        topic_breakdown: topicBreakdown,
-        type_breakdown: typeBreakdown,
-        level,
-        feedback: feedback.join(" | "),
-        readiness_score: readinessScore,
-      })
-      .select()
-      .single();
+    const testPayload = {
+      user_id: userId,
+      test_id: attemptId,
+      mock_test_id: scheduledTest.id,
+      week: scheduledTest.week,
+      company: scheduledTest.company,
+      title: scheduledTest.title,
+      is_past_test: status === "past",
+      score,
+      total_questions: totalQuestions,
+      accuracy,
+      time_taken: safeTimeTaken,
+      topic_breakdown: topicBreakdown,
+      type_breakdown: typeBreakdown,
+      level,
+      feedback: feedback.join(" | "),
+      readiness_score: readinessScore,
+    };
+
+    const { data: insertedTest, error: insertErr } = await writeWithSchemaFallback(
+      (payload) => supabaseAdmin.from("test_results").insert(payload).select().single(),
+      testPayload,
+      ["user_id", "test_id", "score", "total_questions", "accuracy"],
+      "test_results"
+    );
 
     if (insertErr || !insertedTest) {
       console.error("Supabase test_results insert error:", insertErr?.message);
