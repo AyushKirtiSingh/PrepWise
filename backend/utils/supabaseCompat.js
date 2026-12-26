@@ -98,3 +98,20 @@ const writeWithSchemaFallback = async (runQuery, fullPayload, requiredKeys = [],
 
   return await runQuery(currentPayload);
 };
+
+/**
+ * Extract mockTestId from testId generated as `test_<timestamp>_<mockTestId>`.
+ */
+const extractMockTestId = (testId) => {
+  if (!testId || typeof testId !== "string") return null;
+  const m = testId.match(/^test_\d+_(.+)$/);
+  return m ? m[1] : null;
+};
+
+module.exports = {
+  isMissingColumnError,
+  extractMissingColumn,
+  writeWithSchemaFallback,
+  extractMockTestId,
+};
+
