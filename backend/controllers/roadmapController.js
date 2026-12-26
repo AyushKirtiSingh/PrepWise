@@ -1,5 +1,6 @@
 const { supabaseAdmin } = require("../config/supabase");
 const { getProfileById } = require("../config/profile");
+const { writeWithSchemaFallback } = require("../utils/supabaseCompat");
 const {
   TARGET_TIME_META,
   CURRENT_LEVEL_META,
@@ -7,18 +8,35 @@ const {
   buildPhasesForProfile,
 } = require("../config/roadmapBlueprint");
 
+const TARGET_TIME_TO_DAYS = {
+  "1_month": 30,
+  "3_months": 90,
+  "6_months": 180,
+};
+
 const mapRoadmapRow = (row) => {
   if (!row) return null;
+  const planObj =
+    row.plan && typeof row.plan === "object" && !Array.isArray(row.plan)
+      ? row.plan
+      : null;
+  const phases =
+    Array.isArray(row.phases) && row.phases.length > 0
+      ? row.phases
+      : Array.isArray(planObj?.phases)
+      ? planObj.phases
+      : [];
+
   return {
     _id: row.id,
     id: row.id,
     userId: row.user_id,
     targetRole: row.target_role,
     targetCompany: row.target_company,
-    targetTime: row.target_time,
-    currentLevel: row.current_level,
-    targetGoal: row.target_goal,
-    phases: Array.isArray(row.phases) ? row.phases : [],
+    targetTime: row.target_time || planObj?.targetTime || null,
+    currentLevel: row.current_level || planObj?.currentLevel || row.level || null,
+    targetGoal: row.target_goal || planObj?.targetGoal || null,
+    phases,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -116,10 +134,22 @@ exports.generateRoadmap = async (req, res) => {
       });
     }
 
+    const planPayload = {
+      version: "phase_v1",
+      targetTime: built.targetTime,
+      currentLevel: built.currentLevel,
+      targetGoal: built.targetGoal,
+      phases: built.phases,
+    };
+
     const payload = {
       user_id: userId,
       target_role: user?.targetRole || "SWE",
       target_company: user?.targetCompany || TARGET_GOAL_META[built.targetGoal]?.label || "Product-Based",
+      level: built.currentLevel,
+      background: user?.background || "technical",
+      total_days: TARGET_TIME_TO_DAYS[built.targetTime] || 90,
+      plan: planPayload,
       target_time: built.targetTime,
       current_level: built.currentLevel,
       target_goal: built.targetGoal,
@@ -127,18 +157,20 @@ exports.generateRoadmap = async (req, res) => {
       updated_at: new Date().toISOString(),
     };
 
-    const { data: savedRow, error: saveErr } = existingRow
-      ? await supabaseAdmin
-          .from("roadmaps")
-          .update(payload)
-          .eq("user_id", userId)
-          .select()
-          .single()
-      : await supabaseAdmin
-          .from("roadmaps")
-          .insert(payload)
-          .select()
-          .single();
+    const { data: savedRow, error: saveErr } = await writeWithSchemaFallback(
+      (data) =>
+        existingRow
+          ? supabaseAdmin
+              .from("roadmaps")
+              .update(data)
+              .eq("user_id", userId)
+              .select()
+              .single()
+          : supabaseAdmin.from("roadmaps").insert(data).select().single(),
+      payload,
+      ["user_id", "target_role", "target_company"],
+      "roadmaps"
+    );
 
     if (saveErr || !savedRow) {
       console.error("Supabase roadmaps save error:", saveErr?.message);
