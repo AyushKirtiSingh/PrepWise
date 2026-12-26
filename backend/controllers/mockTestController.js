@@ -8,6 +8,7 @@ const {
 } = require("../config/mockTestSchedule");
 const { recordStudyActivity, formatMockTestDescription } = require("./consistencyController");
 const { runCode } = require("../utils/codeRunner");
+const { writeWithSchemaFallback, extractMockTestId } = require("../utils/supabaseCompat");
 
 // Always derive authorized role track from the user's database profile
 const getAuthorizedTrack = async (userId) => {
@@ -110,7 +111,7 @@ const mapTestResultRow = (r) => ({
   id: r.id,
   userId: r.user_id,
   testId: r.test_id,
-  mockTestId: r.mock_test_id || null,
+  mockTestId: r.mock_test_id || extractMockTestId(r.test_id) || null,
   week: r.week ?? null,
   company: r.company || null,
   title: r.title || null,
