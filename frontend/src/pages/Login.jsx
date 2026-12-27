@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { ThemeToggleButton } from "../components/Navbar";
+import { ThemeToggleButton, SnowToggleButton } from "../components/Navbar";
 import api from "../utils/api";
 
 const Login = () => {
@@ -146,7 +146,10 @@ const Login = () => {
           </div>
           <span style={{ fontSize: 16, fontWeight: 700, letterSpacing: -0.3 }}>PrepWise</span>
         </div>
-        <ThemeToggleButton />
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <SnowToggleButton />
+          <ThemeToggleButton />
+        </div>
       </header>
 
       {/* Main Content */}

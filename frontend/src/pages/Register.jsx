@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { ThemeToggleButton } from "../components/Navbar";
+import { ThemeToggleButton, SnowToggleButton } from "../components/Navbar";
 import api from "../utils/api";
 
 const Register = () => {
@@ -141,7 +141,10 @@ const Register = () => {
           </div>
           <span style={{ fontSize: 16, fontWeight: 700, letterSpacing: -0.3 }}>PrepWise</span>
         </div>
-        <ThemeToggleButton />
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <SnowToggleButton />
+          <ThemeToggleButton />
+        </div>
       </header>
 
       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: "36px 20px" }}>

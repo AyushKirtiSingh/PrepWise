@@ -2,6 +2,48 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 
+export const SnowToggleButton = () => {
+  const { snowEnabled, toggleSnow } = useTheme();
+  return (
+    <button
+      type="button"
+      onClick={toggleSnow}
+      title={snowEnabled ? "Turn snow effect off" : "Turn snow effect on"}
+      aria-label={snowEnabled ? "Turn snow effect off" : "Turn snow effect on"}
+      aria-pressed={snowEnabled}
+      className="btn-secondary"
+      style={{
+        padding: "0 9px",
+        borderRadius: 8,
+        fontSize: 12,
+        height: 32,
+        background: snowEnabled ? "var(--accent-soft)" : "var(--bg-surface)",
+        borderColor: snowEnabled ? "var(--accent-border)" : "var(--border)",
+        color: snowEnabled ? "var(--accent-text)" : "var(--text-muted)",
+        flexShrink: 0,
+      }}
+    >
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <line x1="12" y1="2" x2="12" y2="22" />
+        <line x1="2" y1="12" x2="22" y2="12" />
+        <path d="M20 16l-4-4 4-4" />
+        <path d="M4 8l4 4-4 4" />
+        <path d="M16 4l-4 4-4-4" />
+        <path d="M8 20l4-4 4 4" />
+      </svg>
+    </button>
+  );
+};
+
 export const ThemeToggleButton = () => {
   const { isDark, toggleTheme } = useTheme();
   return (
@@ -141,6 +183,7 @@ const Navbar = () => {
             }}
           />
 
+          <SnowToggleButton />
           <ThemeToggleButton />
 
           <Link
@@ -185,7 +228,10 @@ const Navbar = () => {
           </button>
         </div>
       ) : (
-        <ThemeToggleButton />
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <SnowToggleButton />
+          <ThemeToggleButton />
+        </div>
       )}
     </nav>
   );

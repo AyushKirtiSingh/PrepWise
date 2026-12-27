@@ -3,6 +3,7 @@ import { AuthProvider } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import PrivateRoute from "./components/PrivateRoute";
 import Navbar from "./components/Navbar";
+import SnowfallOverlay from "./components/SnowfallOverlay";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
 import Dashboard from "./pages/Dashboard";
@@ -29,6 +30,7 @@ const PrivatePage = ({ children }) => (
 function App() {
   return (
     <ThemeProvider>
+      <SnowfallOverlay />
       <AuthProvider>
         <BrowserRouter>
           <Routes>
